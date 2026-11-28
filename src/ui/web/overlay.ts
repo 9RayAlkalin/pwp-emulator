@@ -133,52 +133,36 @@ export interface DebugDensity {
 }
 export interface DebugRect { x: number; y: number; width: number; height: number; }
 
-// Readouts use the app's dark Material palette so they remain legible against chart art.
-const panelColors = {
-  surface: '#171d1aee', text: '#dfe8e2', muted: '#bfcac3', accent: '#a2f2db', outline: '#89958e99', track: '#334c44',
-};
-const readoutFont = '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace';
-
-function panelBackground(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-  ctx.fillStyle = panelColors.surface;
-  ctx.strokeStyle = panelColors.outline;
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill(); ctx.stroke();
-}
+const readoutColors = { text: '#fff', muted: '#e0e0e0', track: '#ffffff28' };
+// PhiHUD combines Saira Regular with Source Han Sans.
+const readoutFont = 'PhiHUD, "Microsoft YaHei UI", sans-serif';
 
 function drawReadouts(ctx: CanvasRenderingContext2D, x: number, y: number, width: number,
     available: number, sections: readonly DebugPanel[], compact: boolean) {
   if (!sections.length || available < 20) return;
-  const textSize = compact ? 9 : 12;
+  const textSize = compact ? 10 : 13;
   const line = compact ? 12 : 16, header = compact ? 14 : 20;
-  const padding = compact ? 7 : 11, gap = compact ? 2 : 6;
-  const fullHeight = 2 * padding + sections.reduce((sum, section) => sum + header + line * section.rows.length, 0) + (sections.length - 1) * gap;
-  const height = Math.min(fullHeight, available);
-  panelBackground(ctx, x, y, width, height);
-  ctx.save();
-  ctx.beginPath(); ctx.roundRect(x, y, width, height, 12); ctx.clip();
-  let cursor = y + padding;
+  const gap = compact ? 2 : 6;
+  const bottom = y + available;
+  let cursor = y;
   ctx.textBaseline = 'top';
   for (const [index, section] of sections.entries()) {
-    ctx.font = `600 ${textSize}px Roboto, system-ui, sans-serif`;
-    ctx.fillStyle = panelColors.accent;
-    ctx.textAlign = 'left'; ctx.fillText(section.title, x + padding, cursor, width - 2 * padding);
+    ctx.font = `600 ${textSize}px ${readoutFont}`;
+    ctx.fillStyle = readoutColors.text;
+    ctx.textAlign = 'left'; ctx.fillText(section.title, x, cursor, width);
     cursor += header;
     for (const [label, value] of section.rows) {
-      if (cursor + line > y + height - padding + 1) break;
-      ctx.font = `${textSize}px Roboto, system-ui, sans-serif`;
-      const inner = width - 2 * padding;
-      ctx.fillStyle = panelColors.muted;
-      ctx.textAlign = 'left'; ctx.fillText(label, x + padding, cursor, inner * .47);
+      if (cursor + line > bottom) break;
       ctx.font = `${textSize}px ${readoutFont}`;
-      ctx.fillStyle = panelColors.text;
-      ctx.textAlign = 'right'; ctx.fillText(String(value), x + width - padding, cursor, inner * .52);
+      ctx.fillStyle = readoutColors.muted;
+      ctx.textAlign = 'left'; ctx.fillText(label, x, cursor, width * .47);
+      ctx.fillStyle = readoutColors.text;
+      ctx.textAlign = 'right'; ctx.fillText(String(value), x + width, cursor, width * .52);
       cursor += line;
     }
     if (index < sections.length - 1) cursor += gap;
-    if (cursor + header > y + height - padding) break;
+    if (cursor + header > bottom) break;
   }
-  ctx.restore();
 }
 
 export function drawDebugReadouts(ctx: CanvasRenderingContext2D, frame: DebugFrame, sections: readonly DebugPanel[],
@@ -191,6 +175,9 @@ export function drawDebugReadouts(ctx: CanvasRenderingContext2D, frame: DebugFra
   const available = height - top - inset - densityHeight - (density ? 5 : 0);
   ctx.save();
   ctx.scale(scale, scale);
+  ctx.shadowColor = '#000';
+  ctx.shadowBlur = 2 * scale;
+  ctx.shadowOffsetY = scale;
   drawReadouts(ctx, inset, top, compact ? Math.min(148, width * .43) : 219, available, sections, compact);
   if (details) {
     const detailWidth = compact ? Math.min(180, width * .51) : 255;
@@ -199,20 +186,19 @@ export function drawDebugReadouts(ctx: CanvasRenderingContext2D, frame: DebugFra
   let plot: DebugRect | undefined;
   if (density && height > 100) {
     const x = inset, y = height - inset - densityHeight, w = width - 2 * inset;
-    panelBackground(ctx, x, y, w, densityHeight);
     const font = compact ? 9 : 11, padding = compact ? 7 : 10;
-    ctx.font = `500 ${font}px Roboto, system-ui, sans-serif`;
+    ctx.font = `${font}px ${readoutFont}`;
     ctx.textBaseline = 'top';
     ctx.textAlign = 'left';
-    ctx.fillStyle = panelColors.text;
+    ctx.fillStyle = readoutColors.text;
     ctx.fillText(density.summary, x + padding, y + padding, w / 2 - padding);
     ctx.textAlign = 'right';
-    ctx.fillStyle = panelColors.muted;
+    ctx.fillStyle = readoutColors.muted;
     ctx.fillText(density.breakdown, x + w - padding, y + padding, w / 2 - padding);
     const top = y + 2 * padding + font, h = y + densityHeight - padding - top;
     const px = x + padding, pw = w - 2 * padding, duration = frame.duration || 1;
-    ctx.fillStyle = '#101512'; ctx.fillRect(px, top, pw, h);
-    ctx.fillStyle = panelColors.track;
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = readoutColors.track;
     ctx.fillRect(px + pw * density.start / duration, top, pw * (density.end - density.start) / duration, h);
     const binWidth = pw / density.bins.length, max = Math.max(1, ...density.bins);
     ctx.fillStyle = '#6eaa99';
@@ -220,7 +206,7 @@ export function drawDebugReadouts(ctx: CanvasRenderingContext2D, frame: DebugFra
       const bar = h * value / max;
       ctx.fillRect(px + i * binWidth, top + h - bar, Math.max(.5, binWidth - 1), bar);
     });
-    ctx.fillStyle = panelColors.accent;
+    ctx.fillStyle = readoutColors.text;
     ctx.fillRect(Math.min(px + pw - 2, px + pw * frame.musicTime / duration), top, 2, h);
     plot = { x: px * scale, y: top * scale, width: pw * scale, height: h * scale };
   }
