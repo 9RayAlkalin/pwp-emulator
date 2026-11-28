@@ -214,7 +214,7 @@ async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get('debug') === '1') {
     $<HTMLSelectElement>('chart-select').value = '/assets/builtin/s6';
     await loadSelected();
-    if (simulator.snapshot().loaded && showDebug(true, true)) simulator.seek(35);
+    if (simulator.snapshot().loaded && showDebug(true, true)) simulator.seek(53.5);
   }
 }
 void boot().catch(error => {

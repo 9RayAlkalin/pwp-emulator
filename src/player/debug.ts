@@ -21,11 +21,19 @@ export interface DebugObject {
 }
 
 export type Point = readonly [number, number];
+export interface DebugViewport {
+  left: number;
+  width: number;
+}
+
 export interface DebugMark {
   id: string;
   point: Point;
   end?: Point;
   outline?: readonly Point[];
+  axis?: Point;
+  parent?: string;
+  phase?: 'ready' | 'active' | 'disabled';
   hit?: Point;
   fields?: readonly [string, string][];
 }
@@ -35,6 +43,8 @@ export interface DebugCatalog {
   objects: readonly DebugObject[];
   notes: readonly DebugObject[];
   history: boolean;
+  eventTotals: readonly number[];
+  regionKeys: number;
 }
 
 export interface DebugFrame {
@@ -45,6 +55,8 @@ export interface DebugFrame {
   width: number;
   height: number;
   marks: DebugMark[];
+  viewport: DebugViewport;
+  activeEvents: readonly number[];
   score: number;
   combo: number;
 }
@@ -73,3 +85,5 @@ export function debugNoteCounts(notes: readonly DebugObject[], time: number) {
   }
   return { hit, settled, holding };
 }
+
+export const debugEventNames = ['移动', '旋转', '透明度', '速度'] as const;

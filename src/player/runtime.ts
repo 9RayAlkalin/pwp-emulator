@@ -1,4 +1,5 @@
-import type { ChartInfo, HudElement } from '../chart/types';
+import type { ChartEvent, ChartInfo, ChartLine, HudElement } from '../chart/types';
+import type { RpenData } from '../chart/formats/rpen';
 import type { LocalChart } from '../chart/import/types';
 import type { RuntimeNote } from '../gameplay/types';
 import type { Settings } from '../app/settings';
@@ -143,6 +144,7 @@ const actx = new AudioContext();
 let settings: Settings;
 let debugPlayback = false;
 let debugCatalog: DebugCatalog | undefined;
+let debugTracks: { groups: ChartEvent[][][]; ticksPerSecond: number }[] = [];
 let lastDebugFrame: DebugFrame | undefined;
 let lastDebugGeneration = -1;
 const automaticPlayback = () => settings.autoplay || C.video_export_active || debugPlayback;
@@ -2081,7 +2083,7 @@ const resize_to_window = () => {
     // 导出期间画布是导出分辨率，窗口 onresize 不许把它覆盖掉
     if (C.video_export_active) return;
     const fullscreen = document.fullscreenElement === document.getElementById('stage');
-    const width = fullscreen ? window.innerWidth : Math.max(1, Math.min(960, debugPlayback ? document.getElementById('stage')!.clientWidth : document.documentElement.clientWidth - 16));
+    const width = fullscreen ? window.innerWidth : Math.max(1, Math.min(debugPlayback ? 1160 : 960, debugPlayback ? document.getElementById('stage')!.clientWidth : document.documentElement.clientWidth - 16));
     const height = fullscreen ? window.innerHeight : Math.round(width * 9 / 16);
     const density = window.devicePixelRatio || 1;
     screen_pixel_density = density;
@@ -2290,10 +2292,12 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
                 lineRotate, line.animation.anchor ?? [.5, .5], viewport.left, viewport.left + viewport.width, h)) continue;
         }
 
-        if (marks && lineX >= viewport.left && lineX <= viewport.left + viewport.width && lineY >= 0 && lineY <= h) {
+        if (marks && Number.isFinite(lineX) && Number.isFinite(lineY) && Number.isFinite(lineRotate)) {
             const time = line.sec2beat(t);
             const event = line.speedEvents[find_event(time, line.speedEvents)];
-            marks.push({ id: 'L' + line.scriptIndex, point: [lineX, lineY], end: rotate_point(lineX, lineY, 32 * screen_pixel_density, lineRotate), fields: [
+            const angle = lineRotate * Math.PI / 180, father = line.animation?.father;
+            marks.push({ id: 'L' + line.scriptIndex, point: [lineX, lineY], axis: [Math.cos(angle), Math.sin(angle)],
+                parent: father >= 0 ? 'L' + (father + 1) : undefined, fields: [
                 ['旋转', lineRotate.toFixed(2) + '°'], ['透明度', lineAlpha.toFixed(2)], ['累计位移', preparedLines.get(line)!.floor.toFixed(3)],
                 ...(event ? [['速度区间', line.beat2sec(event.startTime).toFixed(3) + ' – ' + line.beat2sec(event.endTime).toFixed(3) + ' s']] as [string, string][] : []),
             ] });
@@ -2640,8 +2644,15 @@ const render_frame_at = async (t_raw: number, marks?: DebugMark[]) => {
 
 function build_debug_catalog(): DebugCatalog {
     const lines: DebugObject[] = [], notes: DebugObject[] = [], other: DebugObject[] = [];
+    const eventTotals = [0, 0, 0, 0];
+    debugTracks = [];
     for (const line of C.chart.data.judgeLineList) {
         const index = line.scriptIndex as number;
+        const a = (line as ChartLine).animation;
+        const groups = a ? [[...a.x, ...a.y], a.rotation, a.alpha] : [[line.judgeLineMoveEvents], [line.judgeLineRotateEvents], [line.judgeLineDisappearEvents]];
+        debugTracks.push({ groups, ticksPerSecond: a ? 1 : line.sec2beat(1) });
+        groups.forEach((tracks, i) => eventTotals[i] += tracks.reduce((sum, track) => sum + track.length, 0));
+        eventTotals[3] += line.speedEvents.length;
         const father = line.animation?.father;
         lines.push({ id: 'L' + index, kind: 'line', line: index, fields: [
             ['音符', String(line.notes.length)], ['父线', father >= 0 ? 'L' + (father + 1) : '—'],
@@ -2661,7 +2672,10 @@ function build_debug_catalog(): DebugCatalog {
     C.chart.data.rpen?.effects.forEach((effect, index) => other.push({ id: 'FX' + (index + 1), kind: 'effect', start: effect.start, end: effect.end,
         fields: [['着色器', effect.shader], ['通道', effect.global ? '全局' : '局部']] }));
     notes.sort((a, b) => a.start! - b.start!);
-    return { chart: C.chart.info.name, objects: [...lines, ...notes, ...other], notes, history: !!(chartScript || C.chart.data.rpen) };
+    const rpen: RpenData | undefined = C.chart.data.rpen;
+    const regionKeys = C.chart.blocks.reduce((sum, block) => sum + block.moveEvents.length + block.scaleEvents.length + block.rotateEvents.length, 0)
+        + (rpen?.areas ?? []).reduce((sum, area) => sum + Object.values(area.tracks).reduce((n, track) => n + track.length, 0), 0);
+    return { chart: C.chart.info.name, objects: [...lines, ...notes, ...other], notes, eventTotals, regionKeys, history: !!(chartScript || C.chart.data.rpen) };
 }
 
 function add_region_marks(marks: DebugMark[], chartTime: number) {
@@ -2676,14 +2690,15 @@ function add_region_marks(marks: DebugMark[], chartTime: number) {
             x + (dx * size.x * cos - dy * size.y * sin) / 2,
             y + (dx * size.x * sin + dy * size.y * cos) / 2,
         ]);
-        marks.push({ id: 'B' + (index + 1), point: [x, y], outline, fields: [['区域状态', ['就绪', '生效', '停用'][state.phase]]] });
+        const phase = (['ready', 'active', 'disabled'] as const)[state.phase];
+        marks.push({ id: 'B' + (index + 1), point: [x, y], outline, phase, fields: [['区域状态', ['就绪', '生效', '停用'][state.phase]]] });
     });
     C.chart.data.rpen?.areas.forEach((area, index) => {
         const sample = sampleNoise(area, chartTime);
         if (sample.state === 'hidden') return;
         const projected = projectNoise(sample, viewport.width, h);
         const toCanvas = ({ x, y }: { x: number; y: number }): Point => [viewport.left + viewport.width / 2 + x, h / 2 - y];
-        marks.push({ id: 'A' + (index + 1), point: toCanvas(projected.center), outline: projected.points.map(toCanvas),
+        marks.push({ id: 'A' + (index + 1), point: toCanvas(projected.center), outline: projected.points.map(toCanvas), phase: sample.state,
             fields: [['区域状态', { active: '生效', ready: '就绪', disabled: '停用' }[sample.state]]] });
     });
 }
@@ -2720,6 +2735,21 @@ function freeze_debug() {
     position_debug(target, rewind);
 }
 
+function count_debug_events(chartTime: number) {
+    const counts = [0, 0, 0, 0];
+    const inRange = (time: number, track: ChartEvent[]) => {
+        const event = track[find_event(time, track)];
+        return event && event.startTime <= time && time < event.endTime;
+    };
+    debugTracks.forEach(({ groups, ticksPerSecond }, index) => {
+        const time = chartTime * ticksPerSecond;
+        groups.forEach((tracks, group) => { for (const track of tracks) if (inRange(time, track)) counts[group]++; });
+        const line = C.chart.data.judgeLineList[index];
+        if (inRange(line.sec2beat(chartTime), line.speedEvents)) counts[3]++;
+    });
+    return counts;
+}
+
 async function render_debug_frame() {
     const duration = C.chart.duration as number;
     if (clock.running && get_time() >= duration) {
@@ -2736,7 +2766,7 @@ async function render_debug_frame() {
     add_region_marks(marks, chartTime);
     lastDebugGeneration = generation;
     lastDebugFrame = { musicTime, chartTime, duration, playing: clock.running, width, height, marks,
-        score: C.game_hud.score, combo: C.game_hud.combo };
+        score: C.game_hud.score, combo: C.game_hud.combo, viewport: game_chart_viewport(), activeEvents: count_debug_events(chartTime) };
     update_progress(musicTime);
     events.dispatchEvent(new CustomEvent('debugframe', { detail: lastDebugFrame }));
 }
@@ -4347,6 +4377,7 @@ export const simulator = {
             position_debug(debugFrameTime(time, C.chart.duration), true);
         } else {
             debugCatalog = undefined;
+            debugTracks = [];
             seek(0);
             preparePlayback();
             resize_to_window();

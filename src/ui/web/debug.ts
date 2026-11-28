@@ -1,7 +1,8 @@
 import {
-  debugFps, debugFrameNumber, debugKinds, debugNames, debugNoteCounts, noteKinds,
-  type DebugCatalog, type DebugFrame, type DebugKind, type DebugMark, type DebugObject, type Point,
+  debugEventNames, debugFps, debugFrameNumber, debugKinds, debugNames, debugNoteCounts, noteKinds,
+  type DebugCatalog, type DebugFrame, type DebugMark, type DebugObject,
 } from '../../player/debug';
+import { debugColors, drawDebugOverlay, segmentDistance } from './overlay';
 
 interface DebugPlayer {
   events: EventTarget;
@@ -12,10 +13,6 @@ interface DebugPlayer {
   seek(time: number): void;
 }
 
-const colors: Record<DebugKind, string> = {
-  line: '#8de4bc', tap: '#83d5ff', drag: '#ffe18a', hold: '#b9a5ff', flick: '#ffa1bd',
-  block: '#ffb887', noise: '#e0a5ff', effect: '#ced9d4',
-};
 const seconds = (value: number) => `${value.toFixed(3)} s`;
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const text = (id: string, value: string) => { element(id).textContent = value; };
@@ -31,12 +28,6 @@ function showFields(container: HTMLElement, fields: readonly (readonly [string, 
   }));
 }
 
-function segmentDistance(x: number, y: number, [ax, ay]: Point, [bx, by]: Point) {
-  const dx = bx - ax, dy = by - ay;
-  const along = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(x - ax - along * dx, y - ay - along * dy);
-}
-
 export function bindDebug(player: DebugPlayer) {
   const root = element('player');
   const toggle = element<HTMLButtonElement>('debug-toggle');
@@ -48,6 +39,13 @@ export function bindDebug(player: DebugPlayer) {
   const density = element<HTMLCanvasElement>('debug-density');
   const start = element<HTMLInputElement>('debug-start'), end = element<HTMLInputElement>('debug-end');
   const list = element('debug-objects');
+  const guideToggle = element<HTMLButtonElement>('debug-guide-toggle');
+  const statsToggle = element<HTMLButtonElement>('debug-stats-toggle');
+  const inspectorToggle = element<HTMLButtonElement>('debug-inspector-toggle');
+  const slider = element<HTMLInputElement>('debug-slider');
+  const picked = element<HTMLButtonElement>('debug-picked');
+  const telemetry = element('debug-telemetry');
+  const zoom = element<HTMLSelectElement>('debug-zoom');
   const play = element<HTMLButtonElement>('debug-play');
   const exportButton = element<HTMLButtonElement>('btn-export');
   let catalog: DebugCatalog | undefined;
@@ -62,6 +60,7 @@ export function bindDebug(player: DebugPlayer) {
   let binOffset = NaN;
   let rangeKey = '';
   let lastPanelTime = -Infinity;
+  const objectTotals = new Map<DebugObject['kind'], number>();
 
   for (const type of debugKinds) kind.add(new Option(debugNames[type], type));
   const matches = (object: DebugObject) => (!kind.value || object.kind === kind.value) &&
@@ -74,6 +73,8 @@ export function bindDebug(player: DebugPlayer) {
     catalog = next;
     selected = undefined;
     byId = new Map(next.objects.map(object => [object.id, object]));
+    objectTotals.clear();
+    for (const { kind } of next.objects) objectTotals.set(kind, (objectTotals.get(kind) ?? 0) + 1);
     const lines = next.objects.filter(object => object.kind === 'line');
     line.replaceChildren(new Option('全部判定线', ''), ...lines.map(object => new Option(`${object.id} · ${object.fields?.[0][1] ?? 0} 音符`, String(object.line))));
     text('debug-title', next.chart);
@@ -120,7 +121,7 @@ export function bindDebug(player: DebugPlayer) {
       button.className = 'debug-object';
       button.dataset.object = object.id;
       button.setAttribute('aria-pressed', String(object === selected));
-      button.style.setProperty('--object-color', colors[object.kind]);
+      button.style.setProperty('--object-color', debugColors[object.kind]);
       button.onclick = () => choose(object);
       const label = document.createElement('span'), id = document.createElement('b'), type = document.createElement('span');
       label.className = 'debug-object-label';
@@ -175,57 +176,37 @@ export function bindDebug(player: DebugPlayer) {
 
   function drawMarks() {
     marks.hidden = !labels.checked;
-    if (!frame || marks.hidden) return;
-    if (marks.width !== frame.width || marks.height !== frame.height) {
-      marks.width = frame.width; marks.height = frame.height;
+    guideToggle.setAttribute('aria-pressed', String(labels.checked));
+    if (frame && labels.checked) drawDebugOverlay(marks, frame, byId, markers, selected, matches);
+  }
+
+  function updateTelemetry(next: DebugFrame, counts: ReturnType<typeof debugNoteCounts>) {
+    if (!catalog || telemetry.hidden) return;
+    const visibleCounts = new Map<DebugObject['kind'], number>();
+    let ready = 0, active = 0, disabled = 0;
+    for (const mark of next.marks) {
+      const kind = byId.get(mark.id)?.kind;
+      if (kind) visibleCounts.set(kind, (visibleCounts.get(kind) ?? 0) + 1);
+      if (mark.phase === 'ready') ready++;
+      else if (mark.phase === 'active') active++;
+      else if (mark.phase === 'disabled') disabled++;
     }
-    const ctx = marks.getContext('2d')!;
-    ctx.clearRect(0, 0, marks.width, marks.height);
-    const scale = marks.width / Math.max(1, marks.clientWidth);
-    const occupied: [number, number, number][] = [];
-    ctx.font = `600 ${11 * scale}px "Cascadia Mono", Consolas, monospace`;
-    const draw = (mark: DebugMark, object: DebugObject) => {
-      const focus = selected === object, color = colors[object.kind];
-      const [x, y] = mark.point;
-      ctx.strokeStyle = color; ctx.fillStyle = color;
-      ctx.lineWidth = (focus ? 2 : 1) * scale;
-      if (object.fake) ctx.setLineDash([3 * scale, 2 * scale]);
-      if (mark.outline?.length) {
-        ctx.beginPath(); ctx.moveTo(...mark.outline[0]);
-        for (const point of mark.outline.slice(1)) ctx.lineTo(...point);
-        ctx.closePath(); ctx.stroke();
-      } else {
-        ctx.beginPath(); ctx.arc(x, y, (focus ? 6 : 3) * scale, 0, Math.PI * 2); ctx.stroke();
-        if (mark.end) {
-          ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(...mark.end); ctx.stroke();
-          if (object.kind === 'hold') {
-            ctx.beginPath(); ctx.arc(...mark.end, 3 * scale, 0, Math.PI * 2); ctx.stroke();
-          }
-        }
-        if (focus && mark.hit) {
-          const [hx, hy] = mark.hit;
-          ctx.beginPath(); ctx.moveTo(hx - 5 * scale, hy); ctx.lineTo(hx + 5 * scale, hy);
-          ctx.moveTo(hx, hy - 5 * scale); ctx.lineTo(hx, hy + 5 * scale); ctx.stroke();
-        }
-      }
-      ctx.setLineDash([]);
-      const label = `${object.id}${object.fake ? ' Fake' : ''}`;
-      const width = ctx.measureText(label).width + 9 * scale, height = 16 * scale;
-      const tx = Math.max(2 * scale, Math.min(marks.width - width - 2 * scale, x + 7 * scale));
-      const ty = y >= 22 * scale ? y - 20 * scale : y + 7 * scale;
-      if (!focus && occupied.some(([ox, oy, ow]) => Math.abs(oy - ty) < height && ox < tx + width && tx < ox + ow)) return;
-      occupied.push([tx, ty, width]);
-      ctx.fillStyle = focus ? color : '#101719e8';
-      ctx.fillRect(tx, ty, width, height);
-      ctx.fillStyle = focus ? '#101719' : color;
-      ctx.fillText(label, tx + 4 * scale, ty + 12 * scale);
-    };
-    const selectedMark = selected && markers.get(selected.id);
-    if (selectedMark && selected) draw(selectedMark, selected);
-    for (const mark of frame.marks) {
-      const object = byId.get(mark.id);
-      if (object && object !== selected && matches(object)) draw(mark, object);
-    }
+    const ratio = (current: number, total: number) => `${current} / ${total}`;
+    const visibleNotes = noteKinds.reduce((sum, kind) => sum + (visibleCounts.get(kind) ?? 0), 0);
+    showFields(element('debug-live-time'), [['谱面', seconds(next.chartTime)], ['音乐', seconds(next.musicTime)]]);
+    showFields(element('debug-live-lines'), [
+      ['显示 / 总数', ratio(visibleCounts.get('line') ?? 0, objectTotals.get('line') ?? 0)],
+      ...debugEventNames.map((name, i) => [name + '事件', ratio(next.activeEvents[i], catalog!.eventTotals[i])] as const),
+    ]);
+    showFields(element('debug-live-notes'), [
+      ['显示 / 总数', ratio(visibleNotes, catalog.notes.length)], ['已命中 / 已结算', ratio(counts.hit, counts.settled)], ['进行中 Hold', counts.holding],
+      ...noteKinds.map(kind => [debugNames[kind], ratio(visibleCounts.get(kind) ?? 0, objectTotals.get(kind) ?? 0)] as const),
+    ]);
+    const regionTotal = (objectTotals.get('block') ?? 0) + (objectTotals.get('noise') ?? 0);
+    element('debug-live-regions').parentElement!.hidden = !regionTotal;
+    showFields(element('debug-live-regions'), [
+      ['显示 / 总数', ratio(ready + active + disabled, regionTotal)], ['生效 / 就绪 / 停用', `${active} / ${ready} / ${disabled}`], ['关键帧', catalog.regionKeys],
+    ]);
   }
 
   function drawDensity() {
@@ -270,6 +251,9 @@ export function bindDebug(player: DebugPlayer) {
     time.max = start.max = end.max = String(next.duration);
     if (changed) end.value = String(next.duration);
     if (document.activeElement !== time) time.value = next.musicTime.toFixed(3);
+    slider.max = String(next.duration);
+    slider.value = String(next.musicTime);
+    text('debug-scrub-time', next.musicTime.toFixed(3) + ' / ' + next.duration.toFixed(3) + ' s');
     text('debug-chart-time', seconds(next.chartTime));
     const number = debugFrameNumber(next.musicTime, next.duration);
     text('debug-frame', `${number} · ${debugFps} Hz`);
@@ -288,6 +272,9 @@ export function bindDebug(player: DebugPlayer) {
     if (next.playing && !changed && Math.abs(next.musicTime - lastPanelTime) < .12) return;
     lastPanelTime = next.musicTime;
     const counts = debugNoteCounts(nextCatalog.notes, next.chartTime);
+    picked.hidden = !selected;
+    if (selected) picked.textContent = selected.id + ' · ' + debugNames[selected.kind];
+    updateTelemetry(next, counts);
     text('debug-score', `${next.score.toLocaleString()} 分`);
     showFields(element('debug-stats'), [
       ['判定线', next.marks.filter(mark => byId.get(mark.id)?.kind === 'line').length],
@@ -300,14 +287,26 @@ export function bindDebug(player: DebugPlayer) {
 
   function choose(object: DebugObject) {
     selected = object;
+    picked.hidden = false;
+    picked.textContent = object.id + ' · ' + debugNames[object.kind];
     updateList(true); updateDetails(); drawMarks();
+  }
+
+  function setInspector(open: boolean) {
+    root.toggleAttribute('data-inspector', open);
+    inspectorToggle.setAttribute('aria-expanded', String(open));
+    for (const id of ['debug-inspector', 'debug-footer']) element(id).hidden = !open;
+    window.dispatchEvent(new Event('resize'));
   }
 
   function setEnabled(active: boolean, demo = false) {
     if (!player.setDebug(active)) return false;
     root.toggleAttribute('data-debug', active);
     toggle.setAttribute('aria-pressed', String(active));
-    for (const id of ['debug-toolbar', 'debug-inspector', 'debug-footer']) element(id).hidden = !active;
+    for (const id of ['debug-toolbar', 'debug-scrub']) element(id).hidden = !active;
+    setInspector(false);
+    telemetry.hidden = !active || statsToggle.getAttribute('aria-pressed') === 'false';
+    picked.hidden = true;
     marks.hidden = !active || !labels.checked;
     exportButton.disabled = active;
     if (active) {
@@ -323,6 +322,16 @@ export function bindDebug(player: DebugPlayer) {
 
   toggle.onclick = () => setEnabled(true);
   element('debug-close').onclick = () => setEnabled(false);
+  inspectorToggle.onclick = () => setInspector(inspectorToggle.getAttribute('aria-expanded') !== 'true');
+  picked.onclick = () => setInspector(true);
+  guideToggle.onclick = () => { labels.checked = !labels.checked; drawMarks(); };
+  zoom.onchange = () => root.style.setProperty('--debug-zoom', zoom.value);
+  statsToggle.onclick = () => {
+    telemetry.hidden = !telemetry.hidden;
+    statsToggle.setAttribute('aria-pressed', String(!telemetry.hidden));
+    if (frame && catalog) updateTelemetry(frame, debugNoteCounts(catalog.notes, frame.chartTime));
+  };
+  slider.oninput = () => { if (Number.isFinite(slider.valueAsNumber)) player.seek(slider.valueAsNumber); };
   element('debug-prev').onclick = () => player.debugStep(-1);
   element('debug-next').onclick = () => player.debugStep(1);
   play.onclick = () => element<HTMLButtonElement>('btn-play').click();
