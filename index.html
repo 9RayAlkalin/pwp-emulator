@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>pwp-emulator</title>
     <link rel="stylesheet" href="/src/ui/web/material.css">
+    <link rel="stylesheet" href="/src/ui/web/debug.css">
 </head>
 <body>
     <header class="app-bar">
@@ -70,8 +71,54 @@
                 <input id="progress-wrap" type="range" min="0" max="100" step="0.01" value="0" list="progress-marks" aria-label="播放进度">
                 <datalist id="progress-marks"></datalist>
                 <span id="time-label">0.00 / 0.00</span>
+                <button id="debug-toggle" class="tonal" aria-pressed="false" disabled>调试播放</button>
             </div>
-            <div id="stage"><canvas id="main-canvas" width="640" height="360" aria-label="谱面模拟器"></canvas></div>
+            <div id="debug-toolbar" hidden>
+                <div class="debug-heading"><h2>谱面调试</h2><p id="debug-title"></p></div>
+                <div class="debug-transport">
+                    <button id="debug-prev" aria-label="上一帧" title="上一帧 · ←">‹</button>
+                    <button id="debug-play" aria-label="播放预览">播放</button>
+                    <button id="debug-next" aria-label="下一帧" title="下一帧 · →">›</button>
+                </div>
+                <div class="debug-readouts">
+                    <label>音乐时间 <span><input id="debug-time" type="number" min="0" step="any" value="0.000"> s</span></label>
+                    <div>谱面时间 <output id="debug-chart-time">—</output></div>
+                    <div>帧号 <output id="debug-frame">—</output></div>
+                </div>
+                <button id="debug-close">退出调试</button>
+            </div>
+            <div id="debug-layout">
+                <div id="stage"><div id="debug-image"><canvas id="main-canvas" width="640" height="360" aria-label="谱面模拟器"></canvas><canvas id="debug-marks" aria-label="谱面物件标记" hidden></canvas></div></div>
+                <aside id="debug-inspector" aria-label="物件检查器" hidden>
+                    <div class="debug-section"><h3>物件</h3><output id="debug-object-count"></output></div>
+                    <div class="debug-filters">
+                        <label>类型 <select id="debug-kind"><option value="">全部类型</option></select></label>
+                        <label>判定线 <select id="debug-line"><option value="">全部判定线</option></select></label>
+                        <label>物件 ID <input id="debug-query" type="search" placeholder="如 N1:42"></label>
+                    </div>
+                    <div class="debug-options"><label><input id="debug-visible" type="checkbox" checked> 仅当前帧</label><label><input id="debug-fake" type="checkbox" checked> 含假音符</label><label><input id="debug-labels" type="checkbox" checked> 画面标记</label></div>
+                    <ul id="debug-objects" aria-label="谱面物件"></ul>
+                    <div class="debug-section debug-detail-head"><h3 id="debug-selection">物件详情</h3><button id="debug-jump" hidden>定位</button></div>
+                    <dl id="debug-details"><div><dt>点选画面标记或列表中的物件</dt></div></dl>
+                </aside>
+            </div>
+            <div id="debug-footer" hidden>
+                <section class="debug-stat-section">
+                    <div class="debug-section"><h3>全谱统计</h3><output id="debug-total"></output></div>
+                    <dl id="debug-totals" class="debug-stats"></dl>
+                </section>
+                <section class="debug-stat-section">
+                    <div class="debug-section"><h3>当前帧</h3><output id="debug-score"></output></div>
+                    <dl id="debug-stats" class="debug-stats"></dl>
+                    <p id="debug-history" hidden>Lua / RPEN 跳转按重置后的状态预览。</p>
+                </section>
+                <section class="debug-stat-section debug-density-section">
+                    <div class="debug-section"><h3>音符密度</h3><output id="debug-density-total"></output></div>
+                    <canvas id="debug-density" width="350" height="58" aria-label="音符分布，点击定位"></canvas>
+                    <div class="debug-range"><label>起点 <input id="debug-start" type="number" min="0" step="any" value="0"></label><label>终点 <input id="debug-end" type="number" min="0" step="any" value="0"></label><button id="debug-range" title="查看当前音乐时间往后 5 秒">当前 +5 秒</button></div>
+                    <p id="debug-density-kinds"></p>
+                </section>
+            </div>
         </section>
         <details id="settings" class="workspace surface">
             <summary>设置</summary>

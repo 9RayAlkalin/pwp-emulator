@@ -1,5 +1,6 @@
 import { simulator } from './player/runtime';
 import { bindInput } from './player/input';
+import { bindDebug } from './ui/web/debug';
 import { importFiles } from './chart/import/importer';
 import { loadSettings, saveSettings } from './app/settings';
 import { downloadPack } from './app/download';
@@ -13,6 +14,7 @@ let settings = loadSettings();
 let entries: LibraryEntry[] = [];
 const localCharts = new Map<string, LocalChart>();
 const bundledPacks = new Map<string, Promise<LocalChart[]>>();
+const showDebug = bindDebug(simulator);
 let busy = false;
 let ready = false;
 
@@ -23,6 +25,7 @@ function status(text: string): void {
 function setBusy(value: boolean): void {
   busy = value;
   $<HTMLFieldSetElement>('chart-info').disabled = value || !simulator.snapshot().loaded;
+  $<HTMLButtonElement>('debug-toggle').disabled = value || !simulator.snapshot().loaded;
   for (const id of ['file-input', 'chart-select', 'load-chart']) {
     ($<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(id)).disabled = value || !ready;
   }
@@ -94,7 +97,7 @@ async function loadSelected(): Promise<void> {
       input.value = simulator.snapshot().info[input.dataset.info as keyof ChartInfo] || '';
     }
     $('player').hidden = false;
-    for (const id of ['btn-restart', 'btn-fullscreen', 'btn-export']) $<HTMLButtonElement>(id).disabled = false;
+    for (const id of ['btn-restart', 'btn-fullscreen', 'btn-export']) $<HTMLButtonElement>(id).disabled = id === 'btn-export' && simulator.debugSnapshot().active;
     simulator.configure(settings);
     status(localCharts.get(entry.path)?.data.warnings?.join('；') || '');
   } catch (error) { status(`载入失败：${error instanceof Error ? error.message : error}`); }
@@ -208,6 +211,11 @@ async function boot(): Promise<void> {
   });
   entries.unshift({ path: '/assets/builtin/s6', name: 'True Home, True World（内置演示）', difficulty: 'IN', level: 'IN Lv.?' });
   ready = true; setBusy(false); renderLibrary();
+  if (new URLSearchParams(location.search).get('debug') === '1') {
+    $<HTMLSelectElement>('chart-select').value = '/assets/builtin/s6';
+    await loadSelected();
+    if (simulator.snapshot().loaded && showDebug(true, true)) simulator.seek(35);
+  }
 }
 void boot().catch(error => {
   $('loading-overlay').hidden = true;

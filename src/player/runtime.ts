@@ -10,6 +10,7 @@ import { HitEffectRenderer } from '../render/hits';
 import { badNoteAlpha, gameplayMetrics, judgeLineColor, lateNoteAlpha, noteIsVisible, noteViewportScale, orderedNotes } from '../gameplay/visuals';
 import { phigrosEase } from '../chart/formats/phi';
 import { block_transform, block_state, blockingBlockAt, BlockTouchFeedback } from '../gameplay/blocks';
+import { debugFrameTime, noteKinds, noteSettleTime, type DebugCatalog, type DebugFrame, type DebugMark, type DebugObject, type Point } from './debug';
 import { MusicLowPass } from '../audio/filter';
 import { Spectrum, spectrumCadence } from '../audio/spectrum';
 import { drawScriptOverlay } from '../render/script';
@@ -39,7 +40,7 @@ import { chartViewport, hasChartViewport, resolveChartAspect } from '../chart/ge
 import { lineVisualKind, orderedLines, rpeLineSize } from '../chart/geometry/lines';
 import { renderGameplayFrame, type FramePasses } from '../render/frame';
 import { RpenRenderer } from '../render/rpen';
-import { blockingNoiseAt } from '../gameplay/noise';
+import { blockingNoiseAt, projectNoise, sampleNoise } from '../gameplay/noise';
 import { createScriptHost, type ScriptAction, type ScriptGrade, type ScriptHost, type ScriptNote, type ScriptState } from '../chart/script/lua';
 import { LineTextLayout } from '../render/text';
 import { GeometryPipeline } from '../render/geometry';
@@ -140,6 +141,11 @@ const C: any = {
 const cv = document.querySelector<HTMLCanvasElement>("#main-canvas")!;
 const actx = new AudioContext();
 let settings: Settings;
+let debugPlayback = false;
+let debugCatalog: DebugCatalog | undefined;
+let lastDebugFrame: DebugFrame | undefined;
+let lastDebugGeneration = -1;
+const automaticPlayback = () => settings.autoplay || C.video_export_active || debugPlayback;
 const judge = new Judge();
 let chartScript: ScriptHost | null = null;
 let scriptSpectrum: Spectrum | undefined;
@@ -180,7 +186,7 @@ const clear_block_input = (immediate = false) => {
     else blockAudio.setBlocked(false);
 };
 const update_block_feedback = () => {
-    const touches = settings.autoplay || C.video_export_active || !clock.running ? [] : judge.blockedTouches;
+    const touches = automaticPlayback() || !clock.running ? [] : judge.blockedTouches;
     blockFeedback.update(touches, performance.now() / 1000);
     blockAudio.setBlocked(touches.length > 0);
 };
@@ -1993,7 +1999,7 @@ const apply_postfx = (src, dst, t, bg) => {
         const viewport = game_chart_viewport();
         const context = src.getContext('2d')!;
         C.chart.rpen.noiseStage(context, viewport, t, t + C.chart.data.offset,
-            settings.autoplay || C.video_export_active || !clock.running ? [] : judge.blockedTouches, performance.now()/1000);
+            automaticPlayback() || !clock.running ? [] : judge.blockedTouches, performance.now()/1000);
         C.chart.rpen.effectsStage(context, viewport, t, true, C.postfx_enabled);
         flat();
         return;
@@ -2075,7 +2081,7 @@ const resize_to_window = () => {
     // 导出期间画布是导出分辨率，窗口 onresize 不许把它覆盖掉
     if (C.video_export_active) return;
     const fullscreen = document.fullscreenElement === document.getElementById('stage');
-    const width = fullscreen ? window.innerWidth : Math.max(1, Math.min(960, document.documentElement.clientWidth - 16));
+    const width = fullscreen ? window.innerWidth : Math.max(1, Math.min(960, debugPlayback ? document.getElementById('stage')!.clientWidth : document.documentElement.clientWidth - 16));
     const height = fullscreen ? window.innerHeight : Math.round(width * 9 / 16);
     const density = window.devicePixelRatio || 1;
     screen_pixel_density = density;
@@ -2084,7 +2090,10 @@ const resize_to_window = () => {
     // CSS keeps the stage layout stable; the backing store uses physical pixels.
     cv.style.width = `${width}px`;
     cv.style.height = `${height}px`;
-    if (cv.width !== pixels_w || cv.height !== pixels_h) resize_canvases(pixels_w, pixels_h);
+    if (cv.width !== pixels_w || cv.height !== pixels_h) {
+        resize_canvases(pixels_w, pixels_h);
+        if (debugPlayback) lastDebugGeneration = -1;
+    }
 };
 
 /* ---------------- 主渲染 ---------------- */
@@ -2113,7 +2122,7 @@ const script_note = (note: RuntimeNote): ScriptNote => {
 };
 
 const script_state = (time: number): ScriptState => {
-    const autoplay = settings.autoplay || C.video_export_active;
+    const autoplay = automaticPlayback();
     const scoring = C.chart.scoring;
     const stats = autoplay ? {
         perfect: scoring?.perfect ?? 0, good: 0, bad: 0, miss: 0,
@@ -2148,7 +2157,7 @@ const report_script_errors = () => {
 const apply_script_actions = () => {
     if (!chartScript || scriptActionsActive) return;
     const actions: ScriptAction[] = chartScript.takeActions();
-    if (!actions.length) return;
+    if (!actions.length || debugPlayback) return;
     scriptActionsActive = true;
     try {
         for (const action of actions) {
@@ -2183,7 +2192,7 @@ const dispose_script = () => {
 
 /* mode: undefined=整帧（普通谱）| "bg"=只画曲绘（异象分层的背景画布）|
    "fg"=只画判定线/note/打击特效+方块 mask（透明底）。 */
-const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
+const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?: DebugMark[]) => {
     if (!preview) C.openingPreview = null;
     const [w, h] = [cv.width, cv.height];
     const adapted = hasChartViewport(C.chart.data), viewport = game_chart_viewport();
@@ -2238,7 +2247,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
     if (adapted) { sctx.beginPath(); sctx.rect(viewport.left, 0, viewport.width, h); sctx.clip(); }
 
     // Bad copies are Background/3 at z=original+1, behind the judgement lines.
-    if (!preview && !settings.autoplay && !C.video_export_active) {
+    if (!preview && !automaticPlayback()) {
         for (const effect of judge.badEffects) {
             const alpha = badNoteAlpha(effect.elapsed);
             if (!alpha) continue;
@@ -2257,7 +2266,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
         sctx.globalAlpha = 1;
     }
     const indicatorColor = judgeLineColor(settings.apFcIndicator ?? true,
-        settings.autoplay || C.video_export_active ? { good: 0, bad: 0, miss: 0 } : (C.line_status ?? judge.stats));
+        automaticPlayback() ? { good: 0, bad: 0, miss: 0 } : (C.line_status ?? judge.stats));
     for (const line of C.chart.renderLines) {
         const scriptLine = chartScript?.overlay.lines.get(scriptLineIndex.get(line) ?? -1);
         if (scriptLine?.visible === false) continue;
@@ -2281,6 +2290,14 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
                 lineRotate, line.animation.anchor ?? [.5, .5], viewport.left, viewport.left + viewport.width, h)) continue;
         }
 
+        if (marks && lineX >= viewport.left && lineX <= viewport.left + viewport.width && lineY >= 0 && lineY <= h) {
+            const time = line.sec2beat(t);
+            const event = line.speedEvents[find_event(time, line.speedEvents)];
+            marks.push({ id: 'L' + line.scriptIndex, point: [lineX, lineY], end: rotate_point(lineX, lineY, 32 * screen_pixel_density, lineRotate), fields: [
+                ['旋转', lineRotate.toFixed(2) + '°'], ['透明度', lineAlpha.toFixed(2)], ['累计位移', preparedLines.get(line)!.floor.toFixed(3)],
+                ...(event ? [['速度区间', line.beat2sec(event.startTime).toFixed(3) + ' – ' + line.beat2sec(event.endTime).toFixed(3) + ' s']] as [string, string][] : []),
+            ] });
+        }
         sctx.save();
         sctx.globalAlpha = Math.max(0, Math.min(1, lineAlpha));
         if (kind === 'text') {
@@ -2314,7 +2331,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
     }
     // All judgement lines precede all notes, including notes from other lines.
     const destination = sctx;
-    const batch = offscreen && noteLayer.supported() ? new NoteCommands() : undefined;
+    const batch = offscreen && !marks && noteLayer.supported() ? new NoteCommands() : undefined;
     const sceneChart = C.chart, sceneGeneration = clockGeneration;
     if (batch) {
         sctx = batch.context;
@@ -2331,7 +2348,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
         if (scriptNote?.visible === false) continue;
         const note_tint = scriptNote?.tint ?? note.tint;
         const linefp = prepared.floor;
-            if (!preview && (settings.autoplay || C.video_export_active) && note.sect < t && !note.clicked) {
+            if (!preview && automaticPlayback() && note.sect < t && !note.clicked) {
                 // 视频导出时不发声：导出比实时快，实时播放的打击音必然错位
                 // （导出的音轨只有音乐，见「视频导出」一节），clicked 标记照置。
                 if (!note.isFake && !C.video_export_active && clock.running) play_sound(note_sound(note));
@@ -2339,7 +2356,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
             }
 
             const result = judge.results.get(note);
-            if (!noteIsVisible(note, result, t, settings.autoplay || C.video_export_active)) {
+            if (!noteIsVisible(note, result, t, automaticPlayback())) {
                 continue;
             }
 
@@ -2407,7 +2424,17 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
             sctx.globalAlpha = Math.max(0, Math.min(1, (note.alpha ?? 1) * (geometry?.alpha ?? 1))) *
                 (scriptNote?.alpha ?? 1) *
                 (note.is_hold ? result?.visualMissed ? gameplayMetrics.holdMissAlpha : 1 : lateNoteAlpha(note, t));
+            const captureNote = marks && sctx.globalAlpha > 0 && this_note_width > 0 ? (point: Point, end?: Point) => {
+                const tail = end ?? point;
+                if (Math.max(point[0], tail[0]) < viewport.left || Math.min(point[0], tail[0]) > viewport.left + viewport.width ||
+                    Math.max(point[1], tail[1]) < 0 || Math.min(point[1], tail[1]) > h) return;
+                marks.push({ id: 'N' + note.scriptId, point, end, hit: note_atline_pos, fields: [
+                    ['离线距离', (geometry ? geometry.y / 900 * h - offsetPixels : note_fp).toFixed(1) + ' px'],
+                    ...(end ? [['绘制长度', Math.hypot(end[0] - point[0], end[1] - point[1]).toFixed(1) + ' px']] as [string, string][] : []),
+                ] });
+            } : undefined;
             if (draw_head && !note.is_hold) {
+                captureNote?.(note_head_pos);
                 sctx.drawCenterRotateImage(
                     sprite_tints.get(note_head_img, note_tint), ...note_head_pos,
                     this_note_width, this_note_head_height,
@@ -2432,6 +2459,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
                     drawPiece(note_body_img, pieces.bodyCenter, pieces.bodyHeight);
                     if (draw_head) drawPiece(note_head_img, 0, pieces.headHeight);
                     drawPiece(note_tail_img, pieces.tailCenter, pieces.tailHeight);
+                    captureNote?.(origin, rotate_point(...origin, pieces.tailCenter, l2n_rotate));
                     sctx.restore();
                     continue;
                 }
@@ -2485,6 +2513,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
                     holdAngle
                 );
 
+                captureNote?.(attached ? note_atline_pos : note_head_pos, note_tail_pos);
                 sctx.drawCenterRotateImage(
                     sprite_tints.get(note_tail_img, note_tint), ...note_tail_pos,
                     this_note_width, note_tail_height,
@@ -2495,7 +2524,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
     }
 
     const finish = () => {
-        const effects = settings.autoplay || C.video_export_active
+        const effects = automaticPlayback()
             ? activeHitEffects(C.chart.data.click_effect_collection, t, settings.speed)
             : judge.hitEffects;
         if (!preview && !C.chart.data.rpen) hit_effects.draw(destination, effects, t, w, h, settings.noteScale, settings.speed);
@@ -2517,7 +2546,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false) => {
 };
 
 const render_chart_hits = (context: CanvasRenderingContext2D, time: number) => {
-    const effects = settings.autoplay || C.video_export_active
+    const effects = automaticPlayback()
         ? activeHitEffects(C.chart.data.click_effect_collection, time, settings.speed) : judge.hitEffects;
     hit_effects.draw(context, effects, time, cv.width, cv.height, settings.noteScale, settings.speed);
 };
@@ -2538,10 +2567,10 @@ const framePasses: FramePasses = {
 
 /* 渲染「某一时刻」的一帧。时间轴 = get_time() 域（秒，即音乐秒），内部再减谱面 offset。
    实时播放（render）与视频导出（export_video）都走这一条路径 —— 导出画面 == 播放画面。 */
-const render_frame_at = async (t_raw) => {
+const render_frame_at = async (t_raw: number, marks?: DebugMark[]) => {
     if (!cv.width || !cv.height) return;
     const t = t_raw - C.chart.data.offset + (settings.offset / 1000);
-    if (settings.autoplay || C.video_export_active) update_game_score(t);
+    if (automaticPlayback()) update_game_score(t);
     else {
         C.line_status = { ...judge.stats }; // Native lines update before this frame's judgements.
         if (clock.running) {
@@ -2558,7 +2587,7 @@ const render_frame_at = async (t_raw) => {
     if (chartScript) {
         const delta = Math.max(0, Math.min(.25, t - scriptLastTime));
         scriptLastTime = t;
-        chartScript.update(clock.running || C.video_export_active ? delta : 0, script_state(t));
+        chartScript.update(clock.running || C.video_export_active || debugPlayback ? delta : 0, script_state(t));
         C.chart.music.volume = settings.volume * chartScript.overlay.musicVolume;
         if (clock.running && !C.video_export_active) {
             for (const [name, options] of chartScript.overlay.loops) {
@@ -2590,14 +2619,17 @@ const render_frame_at = async (t_raw) => {
        否则非 split 路径会把 disabled 方块烘进含 note/判定线的整帧
        （原版 BackCanvas B/2 在判定线/note 之下）。无方块谱仍整帧。 */
     const has_blocks = !!(C.chart.blocks && C.chart.blocks.length);
-    const split = !!(((C.postfx_enabled && C.fx_eff) || has_blocks) && C.fx && !C.fx_failed);
+    const split = !!(((C.postfx_enabled && C.fx_eff) || has_blocks) && (C.fx || marks) && !C.fx_failed);
     // Without a post-processing pass the encoder can consume the scene canvas directly.
     const hasPostfx = C.postfx_enabled && (C.postfx || C.fx_eff);
     const direct = C.video_export_active && !C.chart.rpen && !has_blocks && !hasPostfx;
-    await renderGameplayFrame({ output: cv, foreground: direct ? cv : C.scene_cv, background: C.bg_cv }, t, t_raw, split, framePasses);
+    await renderGameplayFrame({ output: cv, foreground: direct ? cv : C.scene_cv, background: C.bg_cv }, t, t_raw, split, marks ? {
+        ...framePasses,
+        drawScene: (context, time, layer) => render_scene(context, time, layer, false, true, marks),
+    } : framePasses);
     const output = cv.getContext('2d')!;
     drawScriptOverlay(output, chartScript?.overlay, C.chart.textures, t);
-    drawGameplayWatermark(output, settings.autoplay || C.video_export_active);
+    drawGameplayWatermark(output, automaticPlayback());
     if (scriptNextChart) {
         const name = scriptNextChart, next = scriptPackCharts?.[name];
         scriptNextChart = undefined;
@@ -2605,6 +2637,109 @@ const render_frame_at = async (t_raw) => {
         else events.dispatchEvent(new CustomEvent('error', { detail: `脚本无法切换到曲包谱面：${name}` }));
     }
 };
+
+function build_debug_catalog(): DebugCatalog {
+    const lines: DebugObject[] = [], notes: DebugObject[] = [], other: DebugObject[] = [];
+    for (const line of C.chart.data.judgeLineList) {
+        const index = line.scriptIndex as number;
+        const father = line.animation?.father;
+        lines.push({ id: 'L' + index, kind: 'line', line: index, fields: [
+            ['音符', String(line.notes.length)], ['父线', father >= 0 ? 'L' + (father + 1) : '—'],
+        ] });
+        for (const note of line.notes as RuntimeNote[]) {
+            notes.push({ id: 'N' + note.scriptId, kind: noteKinds[note.type - 1], line: index, fake: note.isFake,
+                side: note.is_above ? '上方' : '下方', start: note.sect, end: note.is_hold ? note.hold_end_time : undefined,
+                settle: note.isFake ? undefined : noteSettleTime(note), fields: [
+                    ['横向位置', note.positionX.toFixed(3)], ['速度倍率', note.speed.toFixed(3)],
+                ] });
+        }
+    }
+    C.chart.blocks.forEach((block, index) => other.push({ id: 'B' + (index + 1), kind: 'block', start: block.appearTime, end: block.disappearTime,
+        fields: [['类型', block.isSubtract ? '减法' : '普通']] }));
+    C.chart.data.rpen?.areas.forEach((area, index) => other.push({ id: 'A' + (index + 1), kind: 'noise', start: area.appear, end: area.disappear,
+        fields: [['所属层', area.layer], ['反转', area.invert ? '是' : '否']] }));
+    C.chart.data.rpen?.effects.forEach((effect, index) => other.push({ id: 'FX' + (index + 1), kind: 'effect', start: effect.start, end: effect.end,
+        fields: [['着色器', effect.shader], ['通道', effect.global ? '全局' : '局部']] }));
+    notes.sort((a, b) => a.start! - b.start!);
+    return { chart: C.chart.info.name, objects: [...lines, ...notes, ...other], notes, history: !!(chartScript || C.chart.data.rpen) };
+}
+
+function add_region_marks(marks: DebugMark[], chartTime: number) {
+    const w = cv.width, h = cv.height, viewport = game_chart_viewport();
+    C.chart.blocks.forEach((block, index) => {
+        const state = block_state(block, chartTime, settings.speed);
+        if (!state || (!block.isSubtract && state.alpha <= 0.002)) return;
+        const { cx_px: x, cy_px: y, size_px: size, rotation } = block_transform(block, chartTime, w, h);
+        if (size.x < 0.5 || size.y < 0.5) return;
+        const angle = -rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+        const outline: Point[] = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([dx, dy]) => [
+            x + (dx * size.x * cos - dy * size.y * sin) / 2,
+            y + (dx * size.x * sin + dy * size.y * cos) / 2,
+        ]);
+        marks.push({ id: 'B' + (index + 1), point: [x, y], outline, fields: [['区域状态', ['就绪', '生效', '停用'][state.phase]]] });
+    });
+    C.chart.data.rpen?.areas.forEach((area, index) => {
+        const sample = sampleNoise(area, chartTime);
+        if (sample.state === 'hidden') return;
+        const projected = projectNoise(sample, viewport.width, h);
+        const toCanvas = ({ x, y }: { x: number; y: number }): Point => [viewport.left + viewport.width / 2 + x, h / 2 - y];
+        marks.push({ id: 'A' + (index + 1), point: toCanvas(projected.center), outline: projected.points.map(toCanvas),
+            fields: [['区域状态', { active: '生效', ready: '就绪', disabled: '停用' }[sample.state]]] });
+    });
+}
+
+function enter_debug_scene() {
+    C.entrance = null; C.resumeAt = 0; C.gameOverAt = 0;
+    C.scene = 'game'; cv.dataset.scene = 'game';
+    C.sceneTransition = { from: 'game', to: 'game', start: sceneNow(), duration: 0, kind: 'none' };
+    document.getElementById('stage')!.hidden = false;
+    document.getElementById('bottom-bar')!.hidden = false;
+}
+
+function position_debug(time: number, reset: boolean) {
+    clock_seek(time);
+    if (reset) {
+        C.chart.rpen?.reset();
+        const chartTime = geometryTime(time);
+        reset_judge(chartTime);
+        for (const note of C.chart.renderNotes) note.clicked = note.sect < chartTime;
+    }
+    update_progress(time);
+}
+
+function debug_seek(time: number) {
+    if (lib_loading || !Number.isFinite(time)) return;
+    pause();
+    position_debug(debugFrameTime(time, C.chart.duration), true);
+}
+
+function freeze_debug() {
+    const target = debugFrameTime(get_time(), C.chart.duration);
+    const rewind = target < (lastDebugFrame?.musicTime ?? 0);
+    pause();
+    position_debug(target, rewind);
+}
+
+async function render_debug_frame() {
+    const duration = C.chart.duration as number;
+    if (clock.running && get_time() >= duration) {
+        pause();
+        position_debug(duration, false);
+    }
+    const generation = clockGeneration, chart = C.chart.data, musicTime = get_time();
+    const chartTime = geometryTime(musicTime), { width, height } = cv, aspect = game_chart_viewport().aspect;
+    await geometryPipeline.exact(chartTime, aspect, clock.running);
+    if (!debugPlayback || generation !== clockGeneration || lib_loading || C.chart.data !== chart || width !== cv.width || height !== cv.height) return;
+    const marks: DebugMark[] = [];
+    await render_frame_at(musicTime, marks);
+    if (!debugPlayback || generation !== clockGeneration || C.chart.data !== chart || width !== cv.width || height !== cv.height) return;
+    add_region_marks(marks, chartTime);
+    lastDebugGeneration = generation;
+    lastDebugFrame = { musicTime, chartTime, duration, playing: clock.running, width, height, marks,
+        score: C.game_hud.score, combo: C.game_hud.combo };
+    update_progress(musicTime);
+    events.dispatchEvent(new CustomEvent('debugframe', { detail: lastDebugFrame }));
+}
 
 const render = async () => {
     // rAF 必须无条件续上：以前它排在最后，一帧抛异常整条渲染循环就死了，画面永远黑屏
@@ -2614,6 +2749,10 @@ const render = async () => {
         if (!C.video_export_active && !exportQueueActive) {
             // Monitor moves and browser zoom can change density without a resize event.
             if ((window.devicePixelRatio || 1) !== screen_pixel_density) resize_to_window();
+            if (debugPlayback) {
+                if (!lib_loading && debugCatalog && (clock.running || clockGeneration !== lastDebugGeneration)) await render_debug_frame();
+                return;
+            }
             if (C.entrance?.painted) {
                 const now = sceneNow();
                 const phase = entrancePhase(C.entrance.start, now, C.entrance.skip, originalUI.duration('StartInfoFadeOut'));
@@ -3094,7 +3233,7 @@ const export_probe = async () => {
 };
 
 const open_export_panel = () => {
-    if (export_open() || C.video_export_active || exportQueueActive || lib_loading) return;
+    if (debugPlayback || export_open() || C.video_export_active || exportQueueActive || lib_loading) return;
     if (!C.chart || !C.chart.data) return;
     pause();
     ui.export_start.value = '0';
@@ -3399,7 +3538,7 @@ const init_game_score = () => {
     for (const line of C.chart.data.judgeLineList) {
         for (const note of line.notes) {
             if (note.isFake) continue;
-            times.push(note.is_hold ? Math.max(note.sect, note.hold_end_time - 0.22) : note.sect);
+            times.push(noteSettleTime(note));
         }
     }
     times.sort((a, b) => a - b);
@@ -3661,7 +3800,7 @@ const draw_progress_marks = () => {
 const startMusic = () => {
     if (!C.chart.music || lib_loading || C.video_export_active) return;
     if (clock_t() >= C.chart.duration) seek(0);
-    if (settings.fullscreen && !document.fullscreenElement) {
+    if (!debugPlayback && settings.fullscreen && !document.fullscreenElement) {
         const stage = document.getElementById('stage')!;
         if (stage.requestFullscreen) void stage.requestFullscreen().catch(() => {});
     }
@@ -3732,12 +3871,21 @@ const pause = () => {
 
 const toggle_play = () => {
     if (!C.chart.music || lib_loading || C.video_export_active) return;
+    if (debugPlayback) {
+        if (clock.running) freeze_debug();
+        else {
+            if (clock_t() >= C.chart.duration) debug_seek(0);
+            startMusic();
+        }
+        return;
+    }
     if (C.scene === 'pause') { play(); return; }
     if (clock.running || !C.chart.music.paused) { pause(); transitionScene('pause'); }
     else play();
 };
 
 const seek = v => {
+    if (debugPlayback) { debug_seek(v); return; }
     const m = C.chart.music;
     v = Math.max(0, Math.min(C.chart.duration, v));
     if (!m.paused && !m.ended) m.currentTime = Math.min(v, m.duration);
@@ -3892,7 +4040,7 @@ const init_player = async () => {
 
     // Canvas 菜单使用原始场景几何进行按钮命中测试。
     cv.addEventListener("click", e => {
-        if ((!chart_started && C.scene !== 'result') || lib_loading || export_open() || C.video_export_active) return;
+        if (debugPlayback || (!chart_started && C.scene !== 'result') || lib_loading || export_open() || C.video_export_active) return;
         const rect = cv.getBoundingClientRect();
         const layout = game_hud_layout();
         const x = (e.clientX - rect.left) * cv.width / rect.width / layout.scale;
@@ -4000,6 +4148,14 @@ const init_player = async () => {
             return;
         }
         if (lib_loading) return;
+        if (debugPlayback) {
+            if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+                e.preventDefault(); simulator.debugStep(e.code === 'ArrowLeft' ? -1 : 1);
+            } else if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) {
+                e.preventDefault(); toggle_play();
+            }
+            return;
+        }
         if (e.code === "Space") {
             e.preventDefault();
             toggle_play();
@@ -4126,6 +4282,12 @@ export const simulator = {
         chart_started = true;
         preparePlayback();
         C.resultStats = null; C.resultImage = C.chart.image;
+        if (debugPlayback) {
+            debugCatalog = build_debug_catalog();
+            lastDebugFrame = undefined;
+            enter_debug_scene();
+            position_debug(0, true);
+        }
         finishSent = false;
         ui.btn_play.textContent = "开始";
         resize_to_window();
@@ -4146,7 +4308,7 @@ export const simulator = {
         clock_seek(t);
         if (C.chart.music) { C.chart.music.playbackRate = settings.speed; C.chart.music.volume = settings.volume * (chartScript?.overlay.musicVolume ?? 1); }
         C.postfx_enabled = settings.effects;
-        if (modeChanged && C.chart.data) seek(0);
+        if (modeChanged && C.chart.data && !debugPlayback) seek(0);
         return profileReady;
     },
     updateInfo(patch: Partial<ChartInfo>): boolean {
@@ -4162,7 +4324,7 @@ export const simulator = {
             script: chartScript ? { errors: [...chartScript.errors], display: { ...chartScript.overlay.display },
                 controls: [...chartScript.overlay.elements].filter(([, value]) => value.action).map(([id, value]) => ({ id, ...value })) } : undefined,
             blockedTouches: judge.blockedTouches.length,
-            stats: settings.autoplay ? {
+            stats: settings.autoplay || debugPlayback ? {
                 ...judge.stats, perfect: C.chart.scoring?.perfect || 0, good: 0, bad: 0, miss: 0,
                 score: C.game_hud.score, combo: C.game_hud.combo, maxCombo: C.game_hud.combo,
                 accuracy: 100, total: C.chart.scoring?.total || 0,
@@ -4170,24 +4332,55 @@ export const simulator = {
         };
     },
     avatars() { return originalUI.avatars(); },
-    play() { play(); },
+    play() { if (debugPlayback && !clock.running) toggle_play(); else if (!debugPlayback) play(); },
     pause,
+    setDebug(enabled: boolean): boolean {
+        if (enabled === debugPlayback) return true;
+        if (lib_loading || C.video_export_active || exportQueueActive || export_open() || !C.chart.data) return false;
+        const time = get_time();
+        pause();
+        debugPlayback = enabled;
+        lastDebugFrame = undefined;
+        if (enabled) {
+            debugCatalog = build_debug_catalog();
+            enter_debug_scene();
+            position_debug(debugFrameTime(time, C.chart.duration), true);
+        } else {
+            debugCatalog = undefined;
+            seek(0);
+            preparePlayback();
+            resize_to_window();
+        }
+        return true;
+    },
+    debugSnapshot() { return { active: debugPlayback, catalog: debugCatalog, frame: lastDebugFrame }; },
+    debugStep(step: -1 | 1) {
+        if (!debugPlayback || lib_loading) return;
+        const current = get_time();
+        const target = debugFrameTime(current, C.chart.duration, step);
+        if (target === current && !clock.running) return;
+        pause();
+        position_debug(target, step < 0);
+    },
+    debugJump(chartTime: number) { if (debugPlayback) debug_seek(chartTime - geometryTime(0)); },
     pauseOnFocusLoss() {
         // Pausing changes clockGeneration, which invalidates an in-flight frame.
         if (C.video_export_active || exportQueueActive) return;
-        pause();
+        if (debugPlayback) { if (clock.running) freeze_debug(); }
+        else pause();
         clear_block_input();
     },
     seek(value: number) { if (C.chart.data && !C.video_export_active) seek(value); },
     restart() {
         if (!C.chart.data || C.video_export_active || lib_loading) return;
+        if (debugPlayback) { debug_seek(0); return; }
         pause(); C.entrance = null; C.resumeAt = 0; C.gameOverAt = 0; C.resultStats = null;
         seek(0); document.getElementById('stage')!.hidden = false;
         beginEntrance(true);
     },
     hit(id: string, x: number, y: number, kind: 'tap' | 'move' | 'release', keyboard = false) {
         if (kind === 'release' && scriptContacts.delete(id)) return;
-        if (!clock.running || C.video_export_active || lib_loading || export_open()) return;
+        if (debugPlayback || !clock.running || C.video_export_active || lib_loading || export_open()) return;
         if (scriptContacts.has(id)) return;
         if (!keyboard && kind === 'tap' && chartScript?.pointer(x / cv.width, y / cv.height, script_state(script_time()))) {
             scriptContacts.add(id); apply_script_actions(); report_script_errors(); return;
