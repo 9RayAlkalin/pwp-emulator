@@ -3239,12 +3239,14 @@ const export_est_update = () => {
 };
 
 const export_encoding_update = () => {
+    const threadedFFmpeg = import.meta.env.MODE !== 'native' && crossOriginIsolated;
+    ui.export_isolation.hidden = import.meta.env.MODE === 'native';
     const ffmpeg = ui.export_backend.value === 'ffmpeg', codec = ui.export_codec.value as FFmpegCodec;
-    if (codec === 'hevc' && (!crossOriginIsolated || ui.export_threading.value === 'single')) {
+    if (codec === 'hevc' && (!threadedFFmpeg || ui.export_threading.value === 'single')) {
         ui.export_codec.value = 'h264'; export_encoding_update(); return;
     }
-    for (const option of ui.export_threading.options) if (option.value === 'multi') option.disabled = !crossOriginIsolated || codec === 'vp9';
-    if (ui.export_threading.value === 'multi' && (!crossOriginIsolated || codec === 'vp9')) ui.export_threading.value = 'auto';
+    for (const option of ui.export_threading.options) if (option.value === 'multi') option.disabled = !threadedFFmpeg || codec === 'vp9';
+    if (ui.export_threading.value === 'multi' && (!threadedFFmpeg || codec === 'vp9')) ui.export_threading.value = 'auto';
     document.getElementById('exp-ffmpeg-options')!.hidden = !ffmpeg;
     document.getElementById('exp-browser-options')!.hidden = ffmpeg;
     const format = videoFormats[codec], fixed = codec === 'ffv1' || codec === 'prores';
@@ -3262,9 +3264,11 @@ const export_encoding_update = () => {
     ui.export_preset.disabled = fixed;
     ui.export_prores_profile.disabled = codec !== 'prores';
     ui.export_bitrate.disabled = ffmpeg && (fixed || ui.export_rate_control.value === 'crf');
-    ui.export_threads.disabled = !crossOriginIsolated || ui.export_threading.value === 'single' || codec === 'vp9' || ui.export_threading.value === 'auto' && codec !== 'hevc';
-    for (const option of ui.export_codec.options) if (option.value === 'hevc') option.disabled = !crossOriginIsolated || ui.export_threading.value === 'single';
-    document.getElementById('exp-thread-status')!.textContent = crossOriginIsolated ? '多线程环境可用（CPU 编码）' : '当前为单线程环境；启用多线程后可使用 HEVC。';
+    ui.export_threads.disabled = !threadedFFmpeg || ui.export_threading.value === 'single' || codec === 'vp9' || ui.export_threading.value === 'auto' && codec !== 'hevc';
+    for (const option of ui.export_codec.options) if (option.value === 'hevc') option.disabled = !threadedFFmpeg || ui.export_threading.value === 'single';
+    document.getElementById('exp-thread-status')!.textContent = threadedFFmpeg ? '多线程环境可用（CPU 编码）' : import.meta.env.MODE === 'native'
+        ? '原生包内置单线程 FFmpeg；可用的硬件编码器取决于系统 WebView。'
+        : '当前为单线程环境；启用多线程后可使用 HEVC。';
     if (navigator.serviceWorker?.controller?.scriptURL.endsWith('/isolation-service-worker.js')) ui.export_isolation.textContent = '关闭多线程模式并刷新';
     export_est_update();
 };

@@ -189,26 +189,28 @@ async function boot(): Promise<void> {
   if (!simulator.avatars().some(entry => entry.id === settings.playerAvatar)) settings.playerAvatar = 'OblivionPHIN';
   syncSettings();
   simulator.configure(settings);
-  let library: { charts?: LibraryEntry[] } = {};
-  try {
-    const response = await fetch(asset('assets/library/index.json'));
-    if (response.ok && response.headers.get('content-type')?.includes('json')) library = await response.json();
-  } catch { /* The bundled sample remains available without a generated library. */ }
-  entries = library.charts || [];
-  try {
-    const response = await fetch(asset('assets/builtin/april251/index.json'));
-    if (response.ok && response.headers.get('content-type')?.includes('json')) {
-      const packLibrary: { charts?: LibraryEntry[] } = await response.json();
-      entries.unshift(...packLibrary.charts ?? []);
-    }
-  } catch { /* Optional APK-derived packs are generated locally. */ }
-  entries.unshift({
-    path: '/assets/library/AboutTheUniverse.SOTUIMIssionary/IN',
-    asset: '/assets/library/AboutTheUniverse.SOTUIMIssionary',
-    cover: '/assets/library/AboutTheUniverse.SOTUIMIssionary/IN/image.png',
-    name: 'About The Universe', difficulty: 'IN', level: 'IN  Lv.14.0',
-    composer: 'SOTUI & MIssionary', charter: '波流二象性'
-  });
+  if (import.meta.env.MODE !== 'native') {
+    let library: { charts?: LibraryEntry[] } = {};
+    try {
+      const response = await fetch(asset('assets/library/index.json'));
+      if (response.ok && response.headers.get('content-type')?.includes('json')) library = await response.json();
+    } catch { /* The bundled sample remains available without a generated library. */ }
+    entries = library.charts || [];
+    try {
+      const response = await fetch(asset('assets/builtin/april251/index.json'));
+      if (response.ok && response.headers.get('content-type')?.includes('json')) {
+        const packLibrary: { charts?: LibraryEntry[] } = await response.json();
+        entries.unshift(...packLibrary.charts ?? []);
+      }
+    } catch { /* Optional APK-derived packs are generated locally. */ }
+    entries.unshift({
+      path: '/assets/library/AboutTheUniverse.SOTUIMIssionary/IN',
+      asset: '/assets/library/AboutTheUniverse.SOTUIMIssionary',
+      cover: '/assets/library/AboutTheUniverse.SOTUIMIssionary/IN/image.png',
+      name: 'About The Universe', difficulty: 'IN', level: 'IN  Lv.14.0',
+      composer: 'SOTUI & MIssionary', charter: '波流二象性'
+    });
+  }
   entries.unshift({ path: '/assets/builtin/s6', name: 'True Home, True World（内置演示）', difficulty: 'IN', level: 'IN Lv.?' });
   ready = true; setBusy(false); renderLibrary();
   if (new URLSearchParams(location.search).get('debug') === '1') {

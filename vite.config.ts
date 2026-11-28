@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import { cp, readdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { relative, resolve, sep } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { chartPacks } from './server/packs';
 
@@ -17,9 +17,13 @@ async function updateAvatarIndex() {
 // `typeof process === "undefined"` branch without defining a fake global.
 const fengariBrowser = (code: string) => code.replaceAll('process.env.FENGARICONF', 'undefined');
 
-export default defineConfig({
+const outputDirectory = (mode: string) => mode === 'native' ? 'dist-native' : 'dist';
+const tauriHost = process.env.TAURI_DEV_HOST;
+
+export default defineConfig(({ mode }) => ({
   base: './',
   publicDir: false,
+  build: { outDir: outputDirectory(mode) },
   optimizeDeps: {
     entries: ['index.html'],
     include: ['@ffmpeg/ffmpeg'],
@@ -38,6 +42,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    host: tauriHost,
+    hmr: tauriHost ? { host: tauriHost } : undefined,
     allowedHosts: ['pwp.arkra.cc.cd'],
     watch: { ignored: ['**/verification-edge-profile/**'] },
   },
@@ -74,11 +80,22 @@ export default defineConfig({
       server.middlewares.use(chartPacks(resolve(server.config.root, server.config.build.outDir), server.config.base));
     },
     async closeBundle() {
-      await cp(resolve('node_modules/@ffmpeg/core/dist/esm'), resolve('dist/assets/ffmpeg'), { recursive: true });
-      await cp(resolve('node_modules/@ffmpeg/core-mt/dist/esm'), resolve('dist/assets/ffmpeg-mt'), { recursive: true });
-      await cp(resolve('src/render/video/isoworker.js'), resolve('dist/isolation-service-worker.js'));
-      await cp(resolve('third-party'), resolve('dist/third-party'), { recursive: true });
-      await cp(resolve('assets'), resolve('dist', 'assets'), { recursive: true });
+      const native = mode === 'native';
+      const outDir = outputDirectory(mode);
+      await cp(resolve('node_modules/@ffmpeg/core/dist/esm'), resolve(outDir, 'assets/ffmpeg'), { recursive: true });
+      if (!native) {
+        await cp(resolve('node_modules/@ffmpeg/core-mt/dist/esm'), resolve(outDir, 'assets/ffmpeg-mt'), { recursive: true });
+        await cp(resolve('src/render/video/isoworker.js'), resolve('dist/isolation-service-worker.js'));
+      }
+      await cp(resolve('third-party'), resolve(outDir, 'third-party'), { recursive: true });
+      await cp(resolve('assets'), resolve(outDir, 'assets'), {
+        recursive: true,
+        filter: source => {
+          if (!native) return true;
+          const path = relative(resolve('assets'), source).split(sep).join('/');
+          return path !== 'library' && path !== 'builtin/april251';
+        },
+      });
     },
   }],
-});
+}));

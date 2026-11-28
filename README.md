@@ -66,3 +66,32 @@ tests/                  判定、导入及场景动画的回归测试
 本仓库代码采用 GNU General Public License v3.0（GPL-3.0-only）发布，完整条款见 [LICENSE](LICENSE)。
 第三方资源（如 Phigros 相关素材、音乐、谱面等）版权归各自所有者，不适用本许可。
 FFmpeg 依赖保留 MIT / GPL-2.0-or-later 等上游许可，声明见 [third-party/ffmpeg](third-party/ffmpeg/README.md)。
+
+## Windows、macOS 和 Android
+
+原生应用通过 Tauri 2 加载同一套播放器。`pnpm build:native` 生成 `dist-native/`，包括内置 True Home, True World 和单线程 FFmpeg.wasm。本地曲包可通过文件选择导入。工作区生成的曲库和愚人节曲包仍由网页版处理。
+
+| 平台 | GitHub Actions 产物 |
+| --- | --- |
+| Windows x64 | NSIS 安装程序 `.exe`，需要 WebView2 |
+| macOS 15.4+ | Apple Silicon / Intel 通用 `.dmg`。最低系统版本取决于内置 Ogg 音频的 WebKit 支持 |
+| Android 7.0+ | ARM64 / x86_64 `.apk`，使用 Gradle 调试密钥签名供侧载测试 |
+
+在 GitHub Actions 的 **Native builds** 下载产物。工作流可手动运行，也在 PR、推送 `master` 或 `codex/**` 分支以及 `v*` 标签时运行。Windows 和 macOS 产物未配置发行证书或 Apple 公证。
+
+桌面本地开发需要 Rust 1.92.0 或更新版本、Node.js 22 和 pnpm 10。Windows 需要 MSVC Build Tools，macOS 需要 Xcode Command Line Tools。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+Android 本地打包另需 JDK 21、Android SDK 37.0、Build Tools 37.0.0 和 NDK 28.2.13676358。设置 `ANDROID_HOME` 和 `NDK_HOME` 后运行：
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+pnpm tauri android init --ci --skip-targets-install
+pnpm tauri icon src-tauri/icon.svg
+node scripts/android.mjs
+pnpm tauri android build --apk --target aarch64 x86_64
+```

@@ -5,3 +5,13 @@
 /dist
 /verification-edge-profile
 *.tsbuildinfo
+
+/dist-native
+/src-tauri/target
+/src-tauri/gen
+
+# Generated icon outputs for platforms/bundles not built here.
+/src-tauri/icons/ios
+/src-tauri/icons/Square*Logo.png
+/src-tauri/icons/StoreLogo.png
+/src-tauri/icons/64x64.png
