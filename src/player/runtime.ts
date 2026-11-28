@@ -11,7 +11,7 @@ import { HitEffectRenderer } from '../render/hits';
 import { badNoteAlpha, gameplayMetrics, judgeLineColor, lateNoteAlpha, noteIsVisible, noteViewportScale, orderedNotes } from '../gameplay/visuals';
 import { phigrosEase } from '../chart/formats/phi';
 import { block_transform, block_state, blockingBlockAt, BlockTouchFeedback } from '../gameplay/blocks';
-import { debugFrameTime, noteKinds, noteSettleTime, type DebugCatalog, type DebugFrame, type DebugMark, type DebugObject, type Point } from './debug';
+import { debugCamera, debugFrameTime, debugWorldBounds, noteKinds, noteSettleTime, type DebugCatalog, type DebugFrame, type DebugMark, type DebugObject, type Point } from './debug';
 import { MusicLowPass } from '../audio/filter';
 import { Spectrum, spectrumCadence } from '../audio/spectrum';
 import { drawScriptOverlay } from '../render/script';
@@ -146,6 +146,8 @@ let debugPlayback = false;
 let debugCatalog: DebugCatalog | undefined;
 let debugTracks: { groups: ChartEvent[][][]; ticksPerSecond: number }[] = [];
 let lastDebugFrame: DebugFrame | undefined;
+let debugScene: HTMLCanvasElement | undefined;
+let debugHud: HTMLCanvasElement | undefined;
 let lastDebugGeneration = -1;
 const automaticPlayback = () => settings.autoplay || C.video_export_active || debugPlayback;
 const judge = new Judge();
@@ -2194,18 +2196,21 @@ const dispose_script = () => {
 
 /* mode: undefined=整帧（普通谱）| "bg"=只画曲绘（异象分层的背景画布）|
    "fg"=只画判定线/note/打击特效+方块 mask（透明底）。 */
-const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?: DebugMark[]) => {
+const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?: DebugMark[], outside?: ReturnType<typeof debugWorldBounds>) => {
     if (!preview) C.openingPreview = null;
     const [w, h] = [cv.width, cv.height];
     const adapted = hasChartViewport(C.chart.data), viewport = game_chart_viewport();
     const objectScale = adapted ? viewport.gameplayScale : 1;
     const objectHeight = h * objectScale, objectWidth = adapted ? viewport.width : w;
+    const noteBounds = outside ?? { left: adapted ? viewport.left : 0, right: adapted ? viewport.left + viewport.width : w, top: 0, bottom: h };
     const note_width = h * (9.89 * 0.22 / 10) * (settings?.noteScale ?? 1) * (adapted ? objectScale : noteViewportScale(w, h));
 
-    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (!outside) {
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, w, h);
+    }
     sctx.globalAlpha = 1;
     sctx.globalCompositeOperation = "source-over";
-    sctx.clearRect(0, 0, w, h);
     if (mode !== "fg") {
         const background = game_background(w, h);
         // GameInformation默认背景亮度=.75，LevelStart动画末尾CanvasGroup.alpha=.7。
@@ -2246,7 +2251,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
         } else { prepared.state = line.get_state(t); prepared.floor = get_fp(line.sec2beat(t), line.speedEvents); }
     }
     sctx.save();
-    if (adapted) { sctx.beginPath(); sctx.rect(viewport.left, 0, viewport.width, h); sctx.clip(); }
+    if (adapted && !outside) { sctx.beginPath(); sctx.rect(viewport.left, 0, viewport.width, h); sctx.clip(); }
 
     // Bad copies are Background/3 at z=original+1, behind the judgement lines.
     if (!preview && !automaticPlayback()) {
@@ -2287,9 +2292,9 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
         const textureName = kind === 'texture' ? line.animation?.texture : undefined;
         if (textureName) {
             const size = C.chart.textures?.dimensions(textureName);
-            if (!size || !textureIsVisible(lineX, lineY, size.width, size.height,
+            if (!size || (!outside && !textureIsVisible(lineX, lineY, size.width, size.height,
                 viewport.textureScale * appearance.scaleX, viewport.textureScale * appearance.scaleY,
-                lineRotate, line.animation.anchor ?? [.5, .5], viewport.left, viewport.left + viewport.width, h)) continue;
+                lineRotate, line.animation.anchor ?? [.5, .5], viewport.left, viewport.left + viewport.width, h))) continue;
         }
 
         if (marks && Number.isFinite(lineX) && Number.isFinite(lineY) && Number.isFinite(lineRotate)) {
@@ -2390,7 +2395,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
 
             if (!note.is_hold || line.animation) note_fp *= note.speed;
             if (!note.is_hold && note_fp < -1e6) continue;
-            if (note_fp > h * 2 && !(note.is_hold && line.animation) && !line.animation?.controls?.y) continue;
+            if (!outside && note_fp > h * 2 && !(note.is_hold && line.animation) && !line.animation?.controls?.y) continue;
 
             const offsetPixels = (note.yOffset ?? 0) * note.speed * C.units.pgrh * h;
             const activeHold = note.is_hold && t > note.sect && (!note.isFake || ['rpe', 'rpen'].includes(C.chart.data.sourceFormat));
@@ -2430,8 +2435,8 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
                 (note.is_hold ? result?.visualMissed ? gameplayMetrics.holdMissAlpha : 1 : lateNoteAlpha(note, t));
             const captureNote = marks && sctx.globalAlpha > 0 && this_note_width > 0 ? (point: Point, end?: Point) => {
                 const tail = end ?? point;
-                if (Math.max(point[0], tail[0]) < viewport.left || Math.min(point[0], tail[0]) > viewport.left + viewport.width ||
-                    Math.max(point[1], tail[1]) < 0 || Math.min(point[1], tail[1]) > h) return;
+                if (Math.max(point[0], tail[0]) < noteBounds.left || Math.min(point[0], tail[0]) > noteBounds.right ||
+                    Math.max(point[1], tail[1]) < noteBounds.top || Math.min(point[1], tail[1]) > noteBounds.bottom) return;
                 marks.push({ id: 'N' + note.scriptId, point, end, hit: note_atline_pos, fields: [
                     ['离线距离', (geometry ? geometry.y / 900 * h - offsetPixels : note_fp).toFixed(1) + ' px'],
                     ...(end ? [['绘制长度', Math.hypot(end[0] - point[0], end[1] - point[1]).toFixed(1) + ' px']] as [string, string][] : []),
@@ -2627,11 +2632,18 @@ const render_frame_at = async (t_raw: number, marks?: DebugMark[]) => {
     // Without a post-processing pass the encoder can consume the scene canvas directly.
     const hasPostfx = C.postfx_enabled && (C.postfx || C.fx_eff);
     const direct = C.video_export_active && !C.chart.rpen && !has_blocks && !hasPostfx;
-    await renderGameplayFrame({ output: cv, foreground: direct ? cv : C.scene_cv, background: C.bg_cv }, t, t_raw, split, marks ? {
+    const stage = marks ? debugScene! : cv, hud = marks ? debugHud! : stage;
+    await renderGameplayFrame({ output: stage, foreground: direct ? stage : C.scene_cv, background: C.bg_cv }, t, t_raw, split, marks ? {
         ...framePasses,
         drawScene: (context, time, layer) => render_scene(context, time, layer, false, true, marks),
+        drawHud: () => {},
     } : framePasses);
-    const output = cv.getContext('2d')!;
+    const output = hud.getContext('2d')!;
+    if (marks) {
+        output.resetTransform();
+        output.clearRect(0, 0, cv.width, cv.height);
+        framePasses.drawHud(output, t_raw);
+    }
     drawScriptOverlay(output, chartScript?.overlay, C.chart.textures, t);
     drawGameplayWatermark(output, automaticPlayback());
     if (scriptNextChart) {
@@ -2760,13 +2772,20 @@ async function render_debug_frame() {
     const chartTime = geometryTime(musicTime), { width, height } = cv, aspect = game_chart_viewport().aspect;
     await geometryPipeline.exact(chartTime, aspect, clock.running);
     if (!debugPlayback || generation !== clockGeneration || lib_loading || C.chart.data !== chart || width !== cv.width || height !== cv.height) return;
+    debugScene ??= document.createElement('canvas');
+    debugHud ??= document.createElement('canvas');
+    for (const layer of [debugScene, debugHud]) {
+        if (layer.width !== width) layer.width = width;
+        if (layer.height !== height) layer.height = height;
+    }
     const marks: DebugMark[] = [];
     await render_frame_at(musicTime, marks);
     if (!debugPlayback || generation !== clockGeneration || C.chart.data !== chart || width !== cv.width || height !== cv.height) return;
     add_region_marks(marks, chartTime);
     lastDebugGeneration = generation;
     lastDebugFrame = { musicTime, chartTime, duration, playing: clock.running, width, height, marks,
-        score: C.game_hud.score, combo: C.game_hud.combo, viewport: game_chart_viewport(), activeEvents: count_debug_events(chartTime) };
+        score: C.game_hud.score, combo: C.game_hud.combo,
+        viewport: hasChartViewport(chart) ? game_chart_viewport() : { left: 0, width }, activeEvents: count_debug_events(chartTime) };
     update_progress(musicTime);
     events.dispatchEvent(new CustomEvent('debugframe', { detail: lastDebugFrame }));
 }
@@ -4378,6 +4397,7 @@ export const simulator = {
         } else {
             debugCatalog = undefined;
             debugTracks = [];
+            debugScene = debugHud = undefined;
             seek(0);
             preparePlayback();
             resize_to_window();
@@ -4385,6 +4405,39 @@ export const simulator = {
         return true;
     },
     debugSnapshot() { return { active: debugPlayback, catalog: debugCatalog, frame: lastDebugFrame }; },
+    debugPaint(frame: DebugFrame, zoom: number, draw: (context: CanvasRenderingContext2D, outside: readonly DebugMark[]) => void) {
+        if (!debugPlayback || frame !== lastDebugFrame || !debugScene || !debugHud || frame.width !== cv.width || frame.height !== cv.height) return;
+        const ctx = cv.getContext('2d')!, { width, height } = frame;
+        const camera = debugCamera(width, height, zoom);
+        ctx.save();
+        ctx.resetTransform();
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = '#0d1211';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(debugScene, camera.x, camera.y, width * zoom, height * zoom);
+        const outside: DebugMark[] = [];
+        if (zoom < 1) {
+            // Keep gameplay post-processing inside its authored viewport and
+            // draw the retained chart geometry around it in world coordinates.
+            ctx.save();
+            ctx.translate(camera.x, camera.y);
+            ctx.scale(zoom, zoom);
+            const bounds = debugWorldBounds(width, height, camera);
+            ctx.beginPath();
+            ctx.rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+            ctx.rect(frame.viewport.left, 0, frame.viewport.width, height);
+            ctx.clip('evenodd');
+            if (C.block_enabled) {
+                for (const block of C.chart.blocks) draw_block_flat(ctx, block, frame.chartTime, width, height, block.isSubtract);
+            }
+            render_scene(ctx, frame.chartTime, 'fg', true, false, outside, bounds);
+            ctx.restore();
+        }
+        ctx.drawImage(debugHud, 0, 0);
+        draw(ctx, outside);
+        ctx.restore();
+    },
     debugStep(step: -1 | 1) {
         if (!debugPlayback || lib_loading) return;
         const current = get_time();

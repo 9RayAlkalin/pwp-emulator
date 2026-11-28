@@ -87,3 +87,17 @@ export function debugNoteCounts(notes: readonly DebugObject[], time: number) {
 }
 
 export const debugEventNames = ['移动', '旋转', '透明度', '速度'] as const;
+
+export function debugCamera(width: number, height: number, zoom: number) {
+  return { x: width * (1 - zoom) / 2, y: height * (1 - zoom) / 2, zoom };
+}
+
+export function debugWorldPoint([x, y]: Point, camera: ReturnType<typeof debugCamera>): Point {
+  return [(x - camera.x) / camera.zoom, (y - camera.y) / camera.zoom];
+}
+
+export function debugWorldBounds(width: number, height: number, camera: ReturnType<typeof debugCamera>) {
+  const [left, top] = debugWorldPoint([0, 0], camera);
+  const [right, bottom] = debugWorldPoint([width, height], camera);
+  return { left, top, right, bottom };
+}

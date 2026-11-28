@@ -73,66 +73,34 @@
                 <span id="time-label">0.00 / 0.00</span>
                 <button id="debug-toggle" class="tonal" aria-pressed="false" disabled>调试播放</button>
             </div>
-            <div id="debug-toolbar" hidden>
-                <div class="debug-heading"><h2>谱面调试</h2><p id="debug-title"></p></div>
+            <div id="debug-toolbar" class="surface" aria-label="谱面调试控制" hidden>
                 <div class="debug-transport">
                     <button id="debug-prev" aria-label="上一帧" title="上一帧 · ←">‹</button>
-                    <button id="debug-play" aria-label="播放预览">播放</button>
+                    <button id="debug-play" class="filled" aria-label="播放预览">播放</button>
                     <button id="debug-next" aria-label="下一帧" title="下一帧 · →">›</button>
                 </div>
-                <div class="debug-readouts">
-                    <label>音乐时间 <span><input id="debug-time" type="number" min="0" step="any" value="0.000"> s</span></label>
-                    <div>谱面时间 <output id="debug-chart-time">—</output></div>
-                    <div>帧号 <output id="debug-frame">—</output></div>
-                </div>
+                <label>跳到（秒）<input id="debug-time" type="number" min="0" step="any" value="0.000"></label>
+                <label>谱面缩放 <select id="debug-zoom"><option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select></label>
                 <div class="debug-tools">
-                    <label class="debug-zoom">缩放 <select id="debug-zoom" aria-label="谱面缩放"><option value="0.25">25%</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select></label>
-                    <button id="debug-guide-toggle" aria-pressed="true">几何</button>
-                    <button id="debug-stats-toggle" aria-pressed="true">统计</button>
-                    <button id="debug-inspector-toggle" aria-expanded="false" aria-controls="debug-inspector debug-footer">检查器</button>
-                    <button id="debug-close">退出</button>
+                    <button id="debug-guide-toggle" class="tonal" aria-pressed="true">几何</button>
+                    <button id="debug-stats-toggle" class="tonal" aria-pressed="true">统计</button>
+                    <button id="debug-inspector-toggle" class="tonal" aria-expanded="false" aria-controls="debug-inspector">检查器</button>
+                    <button id="debug-close" class="text-button">退出调试</button>
                 </div>
             </div>
-            <div id="debug-layout">
-                <div id="stage"><div id="debug-image"><div id="debug-picture"><canvas id="main-canvas" width="640" height="360" aria-label="谱面模拟器"></canvas><canvas id="debug-marks" aria-label="谱面物件标记" hidden></canvas></div>
-                    <aside id="debug-telemetry" aria-label="当前画面统计" hidden>
-                        <div class="debug-telemetry-section"><h3>时间</h3><dl id="debug-live-time"></dl></div>
-                        <div class="debug-telemetry-section"><h3>判定线</h3><dl id="debug-live-lines"></dl></div>
-                        <div class="debug-telemetry-section"><h3>音符</h3><dl id="debug-live-notes"></dl></div>
-                        <div class="debug-telemetry-section"><h3>区域</h3><dl id="debug-live-regions"></dl></div>
-                    </aside>
-                    <button id="debug-picked" title="打开所选物件详情" hidden></button>
-                </div></div>
-                <aside id="debug-inspector" aria-label="物件检查器" hidden>
-                    <div class="debug-section"><h3>物件</h3><output id="debug-object-count"></output></div>
-                    <div class="debug-filters">
-                        <label>类型 <select id="debug-kind"><option value="">全部类型</option></select></label>
-                        <label>判定线 <select id="debug-line"><option value="">全部判定线</option></select></label>
-                        <label>物件 ID <input id="debug-query" type="search" placeholder="如 N1:42"></label>
-                    </div>
-                    <div class="debug-options"><label><input id="debug-visible" type="checkbox" checked> 仅当前帧</label><label><input id="debug-fake" type="checkbox" checked> 含假音符</label><label><input id="debug-labels" type="checkbox" checked> 画面标记</label></div>
-                    <ul id="debug-objects" aria-label="谱面物件"></ul>
-                    <div class="debug-section debug-detail-head"><h3 id="debug-selection">物件详情</h3><button id="debug-jump" hidden>定位</button></div>
-                    <dl id="debug-details"><div><dt>点选画面标记或列表中的物件</dt></div></dl>
-                </aside>
-            </div>
-            <div id="debug-scrub" hidden><input id="debug-slider" type="range" min="0" max="1" step="any" value="0" aria-label="调试播放进度"><output id="debug-scrub-time"></output></div>
-            <div id="debug-footer" hidden>
-                <section class="debug-stat-section">
-                    <div class="debug-section"><h3>全谱统计</h3><output id="debug-total"></output></div>
-                    <dl id="debug-totals" class="debug-stats"></dl>
-                </section>
-                <section class="debug-stat-section">
-                    <div class="debug-section"><h3>当前帧</h3><output id="debug-score"></output></div>
-                    <dl id="debug-stats" class="debug-stats"></dl>
-                    <p id="debug-history" hidden>Lua / RPEN 跳转按重置后的状态预览。</p>
-                </section>
-                <section class="debug-stat-section debug-density-section">
-                    <div class="debug-section"><h3>音符密度</h3><output id="debug-density-total"></output></div>
-                    <canvas id="debug-density" width="350" height="58" aria-label="音符分布，点击定位"></canvas>
-                    <div class="debug-range"><label>起点 <input id="debug-start" type="number" min="0" step="any" value="0"></label><label>终点 <input id="debug-end" type="number" min="0" step="any" value="0"></label><button id="debug-range" title="查看当前音乐时间往后 5 秒">当前 +5 秒</button></div>
-                    <p id="debug-density-kinds"></p>
-                </section>
+            <div id="stage"><canvas id="main-canvas" width="640" height="360" aria-label="谱面模拟器"></canvas></div>
+            <div id="debug-scrub" class="surface" hidden><input id="debug-slider" type="range" min="0" max="1" step="any" value="0" aria-label="调试播放进度"></div>
+            <div id="debug-inspector" class="surface" aria-label="物件检查控制" hidden>
+                <label>类型 <select id="debug-kind"><option value="">全部类型</option></select></label>
+                <label>判定线 <select id="debug-line"><option value="">全部判定线</option></select></label>
+                <label>按 ID 筛选 <input id="debug-query" type="search" placeholder="如 N1:42"></label>
+                <label>物件 <select id="debug-objects"><option value="">选择物件</option></select></label>
+                <label><input id="debug-visible" type="checkbox" checked> 仅当前帧</label>
+                <label><input id="debug-fake" type="checkbox" checked> 含假音符</label>
+                <button id="debug-jump" class="tonal" disabled>定位物件</button>
+                <label>区间起点（秒）<input id="debug-start" type="number" min="0" step="any" value="0"></label>
+                <label>区间终点（秒）<input id="debug-end" type="number" min="0" step="any" value="0"></label>
+                <button id="debug-range" class="tonal">当前 +5 秒</button>
             </div>
         </section>
         <details id="settings" class="workspace surface">
