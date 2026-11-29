@@ -11,7 +11,7 @@ ZEPC v2 只服务两件事：**编辑器写入**、**播放器读取**。因此�
 - 资源只在 `meta.yaml` 登记一次，谱面只引用 asset ID。
 - 时间统一使用 beat；秒只出现在设置偏移等明确标注的字段。
 - 文件路径固定相对于 `.zepc` 包根目录，不做同名回退、不做自动挑选。
-- RPE/旧 ZEPC 字段只在迁移工具中出现；运行时和编辑器永远看不到旧名。
+- 事件字段沿用 RPE 拼写。普通事件和特殊事件分别编排在 `eventLayers` 和 `extended` 的层数组中。旧 ZEPC 拼写由迁移工具转换。
 
 ## 2. 容器与根目录
 
@@ -32,7 +32,7 @@ ZEPC v2 只服务两件事：**编辑器写入**、**播放器读取**。因此�
 - difficulty ID 在曲包内唯一。
 - chart 文件里的 line ID 在谱面内唯一。
 - note ID 在整个谱面内唯一（跨判定线也唯一），便于 Lua 直接 `pwp.note("n1")`。
-- 事件层 ID 在所属判定线内唯一。
+- 事件层 ID 在所属判定线内唯一，`eventLayers` 和 `extended` 共用这个 ID 作用域。
 - 重复 ID 是校验错误；编辑器不得自动重命名已有 ID。
 - 不要用数组下标作为身份，也不要因为排序/插入重新编号。
 
@@ -167,20 +167,27 @@ lines:
 
     eventLayers:
       - id: base
-        events:
-          positionX:
-            - { startBeat: 0, endBeat: 4, from: 0, to: 0.25, easing: 1 }
-          positionY:
-            - { startBeat: 1, endBeat: 3, from: 0, to: -0.25, easing: 9 }
-          scaleX:
-            - { startBeat: 0, endBeat: 2, from: 1, to: 1.25, easing: 3 }
-          scaleY:
-            - { startBeat: 2, endBeat: 3, from: 1, to: 0.75, easing: 6 }
+        moveXEvents:
+          - { startTime: 0, endTime: 4, start: 0, end: 0.25, easingType: 1 }
+        moveYEvents:
+          - { startTime: 1, endTime: 3, start: 0, end: -0.25, easingType: 9 }
       - id: shake
-        events:
-          positionX:
-            - { startBeat: 2, endBeat: 2.25, from: 0, to: 0.03 }
-            - { startBeat: 2.25, endBeat: 2.5, from: 0.03, to: 0 }
+        moveXEvents:
+          - { startTime: 2, endTime: 2.25, start: 0, end: 0.03 }
+          - { startTime: 2.25, endTime: 2.5, start: 0.03, end: 0 }
+
+    extended:
+      - id: appearance
+        scaleXEvents:
+          - { startTime: 0, endTime: 2, start: 1, end: 1.25, easingType: 3 }
+        scaleYEvents:
+          - { startTime: 2, endTime: 3, start: 1, end: 0.75, easingType: 6 }
+        colorEvents:
+          - { startTime: 0, endTime: 4, start: [255, 255, 255], end: [255, 0, 0] }
+      - id: pulse
+        scaleXEvents:
+          - { startTime: 2, endTime: 2.25, start: 1, end: 1.1 }
+          - { startTime: 2.25, endTime: 2.5, start: 1.1, end: 1 }
 
     notes:
       - id: n1
@@ -209,7 +216,7 @@ lines:
 | `bpm` | 是 | 初始 BPM。 |
 | `tempo` | 否 | `[{ beat, bpm }]`，`beat` 非递减；不写时等价于 `[{ beat: 0, bpm }]`。 |
 
-`beat`、`startBeat`、`endBeat`、`duration` 和 `visibleLead` 都以拍为单位。编辑器可直接显示拍线和小节。
+`beat`、事件的 `startTime` / `endTime`、`duration` 和 `visibleLead` 都以拍为单位。事件时间写数字拍数，不写秒，也不接受 RPE 的分数拍三元组；RPE 导入器负责转换。编辑器可直接显示拍线和小节。
 
 ## 6. 判定线
 
@@ -225,52 +232,68 @@ lines:
 | `anchor` | 否 | `{ x, y }`，默认 `{ x: 0.5, y: 0.5 }`。 |
 | `hudAnchor` | 否 | 令判定线驱动指定 HUD 元素的位移、旋转、缩放、透明度和颜色。可选 `pause` / `combo` / `comboNumber` / `score` / `progress` / `title` / `level`。省略或为 `null` 时为普通判定线。 |
 | `eventLayers` | 是 | 事件层数组，可以为空。见第 7 节。 |
+| `extended` | 否 | 特殊事件层数组，可省略或留空。见第 7 节。 |
 | `notes` | 是 | 音符数组，见第 8 节。 |
 
 `parent` 成环、父线不存在、`parent` 指向自己都直接报错。编辑器拖动排序不改变任何引用。
 
-判定线事件的 `startBeat` 和 `endBeat` 先按全局节奏表换算成秒，再乘以 `timingScale`。设为 `2` 时，原本在谱面时间 1 秒开始、3 秒结束的事件会在 2 秒开始、6 秒结束。音符仍按全局节奏表换算。
+判定线事件的 `startTime` 和 `endTime` 先按全局节奏表从拍换算成秒，再乘以 `timingScale`。设为 `2` 时，原本在谱面时间 1 秒开始、3 秒结束的事件会在 2 秒开始、6 秒结束。音符仍按全局节奏表换算。
 
 例如 `hudAnchor: score` 会用该线的动画改变分数的显示样式。绑定 HUD 的线从判定线绘制列表中移除，HUD 元素仍以自己的布局位置为基准。`combo` 对应 `COMBO` 标签，`comboNumber` 对应连击数字。
 
 ## 7. 事件层与轨道
 
-每条判定线可以用多个事件层分别编排基础动画、抖动等效果。每层有自己的 `id` 和 `events`。`events` 只接受下表中的键，每个键对应一条轨道，值为事件数组。轨道可以分别省略或留空。
+### 普通事件层：`eventLayers`
+
+每条判定线可以用多个事件层分别编排基础动画、抖动等效果。每层有自己的 `id`，事件数组直接放在层对象中，沿用 RPE 字段名。各轨道可以分别省略或留空。
 
 | 轨道 | 事件值 | 层间合成与默认值 |
 | --- | --- | --- |
-| `positionX` / `positionY` | 数字 | 各层偏移相加。横向以视口宽度、纵向以视口高度为单位，向右和向下为正。根线以视口中心为原点，子线以父线位置为原点。 |
-| `rotation` | 数字（度） | 各层角度相加，默认 `0`。 |
-| `opacity` | 数字 | 各层数值相加后限制在 `0–1`，默认 `1`。 |
-| `scrollSpeed` | 数字 | 各层流速相加，默认 `1`。 |
-| `scaleX` / `scaleY` | 数字 | 各层倍率相乘，默认 `1`。 |
-| `color` | `[r,g,b]` | 各通道先除以 `255` 再按层相乘，最后还原到 `0–255`，默认白色。 |
-| `text` | 字符串，事件可附加 `font` asset ID | 取数组中靠后的、已开始播放文本事件的层，文字和字体取自同一事件。默认不显示文字。 |
+| `moveXEvents` / `moveYEvents` | 数字 | 各层偏移相加。横向以视口宽度、纵向以视口高度为单位，向右和向下为正。根线以视口中心为原点，子线以父线位置为原点。 |
+| `rotateEvents` | 数字（度） | 各层角度相加，默认 `0`。 |
+| `alphaEvents` | 数字 | 各层数值相加后限制在 `0–1`，默认 `1`。 |
+| `speedEvents` | 数字 | 各层流速相加，默认 `1`。 |
 
 合成时，只计入至少有一个事件已经开始的轨道。没有任何层提供该属性时使用表中的默认值，位置偏移默认为 `0`。先合成各层，再应用父线变换。`layer` 控制判定线的绘制顺序。
 
 例如，同一拍上 `base` 层的横向偏移为 `0.20`，`shake` 层为 `0.03`，合成后的横向偏移为 `0.23`。抖动结束时让该层回到 `0`，后续位置就由 `base` 层决定。流速和透明度要在基础值上叠加时，可先在 `base` 层写一个瞬时事件设定基础值。
+
+### 特殊事件层：`extended`
+
+每个特殊事件层都有稳定 `id`。各轨道的事件数组直接放在层对象中，可以分别省略或留空。同一条轨道可以出现在多个层，已开始的事件按下表合成。
+
+| 轨道 | 事件值 | 层间合成与默认值 |
+| --- | --- | --- |
+| `scaleXEvents` / `scaleYEvents` | 数字倍率 | 每轴分别将各层倍率相乘，默认 `1`。 |
+| `colorEvents` | `[r,g,b]`，每通道为 `0–255` 整数 | 把各层求值后的通道限制在 `0–255` 并归一化到 `0–1`，按通道相乘，再转换回 `0–255` 并四舍五入。默认白色。 |
+| `textEvents` | 字符串，事件可附加 `font` asset ID | 取数组中靠后且有文字事件已开始的层，文字和字体都取自该事件。空字符串清空文字，默认不显示文字。 |
+
+例如，示例的基础缩放为 `1.25`，脉冲缩放达到 `1.1` 时，实际横向缩放为 `1.375`。脉冲回到 `1` 后恢复基础缩放。
+
+事件字段名沿用 RPE，数值单位按 ZEPC v2 定义。RPE 导入时需转换位移、透明度和流速单位。`inclineEvents`、`gifEvents`、`paintEvents` 和音符距离控制曲线暂列 TODO，尚未进入 schema。
 
 ### 事件
 
 每个事件用开始拍和结束拍定义一段变化。位置和缩放的 X、Y 各有自己的时间和值。
 
 ```yaml
-- startBeat: 0
-  endBeat: 4
-  from: 0
-  to: 0.25
-  easing: 9
+- startTime: 0
+  endTime: 4
+  start: 0
+  end: 0.25
+  easingType: 9
 ```
 
 | 字段 | 必有 | 说明 |
 | --- | --- | --- |
-| `startBeat` | 是 | 事件开始拍。 |
-| `endBeat` | 是 | 事件结束拍，必须大于或等于 `startBeat`。两者相等时立即取 `to`。 |
-| `easing` | 否 | Phigros/RPE 缓动编号 1–29，默认 1。 |
-| `from` / `to` | 是 | 起始值/目标值，形状由轨道决定。 |
+| `startTime` | 是 | 事件开始拍，数字。 |
+| `endTime` | 是 | 事件结束拍，必须大于或等于 `startTime`。两者相等时立即取 `end`。 |
+| `easingType` | 否 | Phigros/RPE 缓动编号 1–29，默认 1。 |
+| `start` / `end` | 是 | 起始值/目标值，形状由轨道决定。 |
 
-同一轨道取当前拍已开始的最新事件。两个事件同拍开始时取数组中靠后的那个。数值与 RGB 通道按拍进度应用缓动，结束后保持 `to`，直到下一个事件开始。文本中一个端点是另一个的前缀时，按缓动进度插值长度并取最近整数，增减末尾的字符。其他文本在结束拍切换到 `to`。
+同一轨道取当前拍已开始的最新事件。两个事件同拍开始时取数组中靠后的那个。数值与 RGB 通道按拍进度应用缓动，结束后保持 `end`，直到下一个事件开始。文本中一个端点是另一个的前缀时，按缓动进度插值长度并取最近整数，增减末尾的字符。其他文本在结束拍切换到 `end`。
+
+未知字段仍报错。旧草案的 `events` 包装、`positionX` 等轨道名，以及 `startBeat` / `endBeat` / `from` / `to` / `easing` 不作为别名保留。RPE 的 `easingLeft` / `easingRight` / `bezier` / `bezierPoints` 暂列 TODO。
 
 ## 8. 音符
 
@@ -344,10 +367,10 @@ pnpm validate:zepc path/to/bundle-directory
 - `visibleBeats` → `visibleLead`。
 - `tint` → `color`；`tintHitEffects` → `hitEffectTint`；`isFake` → `fake`；`highlight` → `highlightMode`。
 - `above: false` / `below: true` → `side: below`。
-- v1 的判定线事件放入一个 `base` 层，转换为 `startBeat` / `endBeat`。`move` 拆到 `events.positionX` 和 `events.positionY`，每轴保留时间和缓动，坐标值减去 `0.5` 得到偏移。
-- `scaleX` / `scaleY` 分别转换到 `events.scaleX` / `events.scaleY`。共用的 `scales` 事件在迁移时复制到两轴，轴专用轨道优先。
-- `rotate` / `alpha` / `speed` / `color` / `text` → `events.rotation` / `events.opacity` / `events.scrollSpeed` / `events.color` / `events.text`。
-- RPE 导入时逐层生成稳定 ID。`moveXEvents` / `moveYEvents` 分别转换到对应轴，保留各自的时间和缓动。扩展外观事件可集中放在独立一层。
+- v1 的普通判定线事件放入一个 `base` 层，事件转换为 `startTime` / `endTime` / `start` / `end` / `easingType`。`move` 拆到 `moveXEvents` 和 `moveYEvents`，每轴保留时间和缓动，坐标值减去 `0.5` 得到偏移。
+- `scaleX` / `scaleY` 分别转换到一个特殊层的 `scaleXEvents` / `scaleYEvents`。共用的 `scales` 事件在迁移时复制到两轴，轴专用轨道优先。
+- `rotate` / `alpha` / `speed` → 普通层的 `rotateEvents` / `alphaEvents` / `speedEvents`；`color` / `text` → 特殊层的 `colorEvents` / `textEvents`。
+- RPE 导入时保留普通层的分组和事件字段名，将 RPE 的 `extended` 对象导入为一个特殊层，并为各层生成稳定 ID。将分数拍转为数字拍，并转换数值单位。遇到未定义的特殊事件或缓动参数时报错。
 - `father` → `parent`；`rotateWithFather` → `inheritRotation`；`bpmFactor` → `timingScale`；`cover` → `clipNotes`；`zOrder` → `layer`；`attachUI` → `hudAnchor`。
 - `timing: seconds` 的 v1 谱面使用 60 BPM 迁移为 beat，保证原时间点不变。
 - `textures/fonts/hitsounds` 映射转成 asset 条目并生成 ID。
@@ -359,3 +382,4 @@ pnpm validate:zepc path/to/bundle-directory
 - RPEN shader / postfx JSON 的 v2 资源类型与字段。
 - 编辑器侧 ID 生成、重命名和引用更新规则。
 - Lua v2 API 与运行时实现。
+- RPE 特殊事件 `inclineEvents` / `gifEvents` / `paintEvents`、距离控制曲线，以及缓动裁剪和贝塞尔参数。

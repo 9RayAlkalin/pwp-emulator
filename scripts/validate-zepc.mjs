@@ -136,22 +136,26 @@ function checkParents(lines, at) {
   for (const line of lines) visit(line, []);
 }
 
-function checkEventLayers(layers, assets, at) {
-  const ids = new Set();
+function checkEvents(tracks, assets, at) {
+  for (const [key, events] of Object.entries(tracks)) {
+    if (key === 'id') continue;
+    for (const [eventIndex, event] of events.entries()) {
+      const eventAt = `${at}/${key}/${eventIndex}`;
+      if (event.endTime < event.startTime) {
+        add('ZEPC_EVENT_TIME', `${eventAt}/endTime`, '事件结束拍不能早于开始拍');
+      }
+      if (key === 'textEvents') reference(assets, event.font, 'font', `${eventAt}/font`);
+    }
+  }
+}
+
+function checkEventLayers(layers, ids, assets, at) {
   for (const [layerIndex, layer] of layers.entries()) {
     const layerAt = `${at}/${layerIndex}`;
     if (ids.has(layer.id)) add('ZEPC_DUPLICATE_ID', `${layerAt}/id`, `同一判定线内的事件层 ID 重复：${layer.id}`);
     ids.add(layer.id);
 
-    for (const [key, events] of Object.entries(layer.events)) {
-      for (const [eventIndex, event] of events.entries()) {
-        const eventAt = `${layerAt}/events/${key}/${eventIndex}`;
-        if (event.endBeat < event.startBeat) {
-          add('ZEPC_EVENT_TIME', `${eventAt}/endBeat`, '事件结束拍不能早于开始拍');
-        }
-        if (key === 'text') reference(assets, event.font, 'font', `${eventAt}/font`);
-      }
-    }
+    checkEvents(layer, assets, layerAt);
   }
 }
 
@@ -176,7 +180,9 @@ async function validateChart(document, source, assets, at, expectedId) {
   const noteIds = new Map();
   for (const [lineIndex, line] of document.lines.entries()) {
     const lineAt = `${at}/lines/${lineIndex}`;
-    checkEventLayers(line.eventLayers, assets, `${lineAt}/eventLayers`);
+    const layerIds = new Set();
+    checkEventLayers(line.eventLayers, layerIds, assets, `${lineAt}/eventLayers`);
+    checkEventLayers(line.extended ?? [], layerIds, assets, `${lineAt}/extended`);
     for (const [noteIndex, note] of line.notes.entries()) {
       const noteAt = `${lineAt}/notes/${noteIndex}`;
       if (noteIds.has(note.id)) {

@@ -35,65 +35,90 @@ it('accepts strict v2 bundle and chart documents', () => {
   expect(chart(baseChart())).toBe(true);
 });
 
-it('accepts layered events with independent timing and easing for each axis', () => {
+it('accepts RPE event fields with independent axes and separate extended events', () => {
   expect(chart({ ...baseChart(), lines: [{
     id: 'main',
-    eventLayers: [{ id: 'base', events: {
-      positionX: [{ startBeat: 0, endBeat: 4, from: 0, to: 0.25, easing: 1 }],
-      positionY: [{ startBeat: 1, endBeat: 3, from: 0, to: -0.25, easing: 9 }],
-      scaleX: [{ startBeat: 0, endBeat: 2, from: 1, to: 1.25, easing: 3 }],
-      scaleY: [{ startBeat: 2, endBeat: 3, from: 1, to: 0.75, easing: 6 }],
-    } }, { id: 'shake', events: {
-      positionX: [{ startBeat: 2, endBeat: 2.25, from: 0, to: 0.03 }],
-      color: [{ startBeat: 0, endBeat: 0, from: [255, 255, 255], to: [255, 0, 0] }],
-      text: [{ startBeat: 4, endBeat: 5, from: '', to: 'GO', font: 'hud-font' }],
-    } }],
+    eventLayers: [{
+      id: 'base',
+      moveXEvents: [{ startTime: 0, endTime: 4, start: 0, end: 0.25, easingType: 1 }],
+      moveYEvents: [{ startTime: 1, endTime: 3, start: 0, end: -0.25, easingType: 9 }],
+      rotateEvents: [{ startTime: 0, endTime: 4, start: 0, end: 30 }],
+      alphaEvents: [],
+      speedEvents: [],
+    }, { id: 'shake', moveXEvents: [{ startTime: 2, endTime: 2.25, start: 0, end: 0.03 }] }],
+    extended: [{
+      id: 'appearance',
+      scaleXEvents: [{ startTime: 0, endTime: 2, start: 1, end: 1.25, easingType: 3 }],
+      scaleYEvents: [{ startTime: 2, endTime: 3, start: 1, end: 0.75, easingType: 6 }],
+      colorEvents: [{ startTime: 0, endTime: 0, start: [255, 255, 255], end: [255, 0, 0] }],
+      textEvents: [{ startTime: 4, endTime: 5, start: '', end: 'GO', font: 'hud-font' }],
+    }, { id: 'pulse', scaleXEvents: [{ startTime: 2, endTime: 2.25, start: 1, end: 1.1 }] }],
     notes: [],
   }, {
     id: 'child', parent: 'main',
-    eventLayers: [{ id: 'base', events: { positionY: [{ startBeat: 2, endBeat: 2, from: 0, to: 0.25 }] } }],
+    eventLayers: [{ id: 'base', moveYEvents: [{ startTime: 2, endTime: 2, start: 0, end: 0.25 }] }],
     notes: [],
   }] })).toBe(true);
 });
 
-it('rejects flat tracks, unknown layer fields and the former event timing fields', () => {
+it('rejects former draft fields and missing layer IDs', () => {
   const line = baseChart().lines[0];
   expect(chart({ ...baseChart(), lines: [{ ...line, tracks: {} }] })).toBe(false);
   expect(chart({ ...baseChart(), lines: [{
-    ...line, eventLayers: [{ id: 'base', events: {}, blend: 'add' }],
+    ...line, eventLayers: [{ id: 'base', events: {} }],
   }] })).toBe(false);
   expect(chart({ ...baseChart(), lines: [{
-    ...line, eventLayers: [{ events: {} }],
+    ...line, eventLayers: [{}],
   }] })).toBe(false);
   expect(chart({ ...baseChart(), lines: [{
-    ...line, eventLayers: [{ id: 'base', events: {
-      rotation: [{ beat: 0, duration: 2, from: 0, to: 90 }],
-    } }],
+    ...line, eventLayers: [{ id: 'base', rotateEvents: [{ startBeat: 0, endBeat: 2, from: 0, to: 90, easing: 1 }] }],
   }] })).toBe(false);
 });
 
-it.each(['position', 'scale'])('rejects the combined %s track', key => {
+it.each(['position', 'scale', 'positionX', 'rotation', 'opacity', 'scrollSpeed'])('rejects the former %s track name', key => {
   expect(chart({ ...baseChart(), lines: [{
-    id: 'main', eventLayers: [{ id: 'base', events: { [key]: [] } }], notes: [],
+    id: 'main', eventLayers: [{ id: 'base', [key]: [] }], notes: [],
   }] })).toBe(false);
   expect(chart.errors).toEqual(expect.arrayContaining([
     expect.objectContaining({ keyword: 'additionalProperties', params: { additionalProperty: key } }),
   ]));
 });
 
-it.each(['positionX', 'positionY', 'scaleX', 'scaleY'])('rejects vector values on %s', key => {
+it.each(['moveXEvents', 'moveYEvents', 'scaleXEvents', 'scaleYEvents'])('rejects vector values on %s', key => {
+  const events = [{ startTime: 0, endTime: 2, start: { x: 0, y: 0 }, end: { x: 0.25, y: -0.25 } }];
+  const extended = key.startsWith('scale');
   expect(chart({ ...baseChart(), lines: [{
     id: 'main',
-    eventLayers: [{ id: 'base', events: {
-      [key]: [{ startBeat: 0, endBeat: 2, from: { x: 0, y: 0 }, to: { x: 0.25, y: -0.25 } }],
-    } }],
+    eventLayers: extended ? [] : [{ id: 'base', [key]: events }],
+    ...(extended ? { extended: [{ id: 'appearance', [key]: events }] } : {}),
     notes: [],
   }] })).toBe(false);
-  const eventPath = `/lines/0/eventLayers/0/events/${key}/0`;
+  const eventPath = `/lines/0/${extended ? 'extended/0' : 'eventLayers/0'}/${key}/0`;
   expect(chart.errors).toEqual(expect.arrayContaining([
-    expect.objectContaining({ keyword: 'type', instancePath: `${eventPath}/from` }),
-    expect.objectContaining({ keyword: 'type', instancePath: `${eventPath}/to` }),
+    expect.objectContaining({ keyword: 'type', instancePath: `${eventPath}/start` }),
+    expect.objectContaining({ keyword: 'type', instancePath: `${eventPath}/end` }),
   ]));
+});
+
+it('rejects extended events in ordinary layers and ordinary events in extended', () => {
+  const line = baseChart().lines[0];
+  expect(chart({ ...baseChart(), lines: [{ ...line, eventLayers: [{ id: 'base', scaleXEvents: [] }] }] })).toBe(false);
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: [{ id: 'appearance', moveXEvents: [] }] }] })).toBe(false);
+});
+
+it('requires IDs for extended layers and rejects the former single extended object', () => {
+  const line = baseChart().lines[0];
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: [] }] })).toBe(true);
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: [{ id: 'appearance' }] }] })).toBe(true);
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: [{ scaleXEvents: [] }] }] })).toBe(false);
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: { scaleXEvents: [] } }] })).toBe(false);
+});
+
+it('requires numeric beats and a supported easingType', () => {
+  const line = baseChart().lines[0];
+  const event = { startTime: 0, endTime: 2, start: 0, end: 1 };
+  expect(chart({ ...baseChart(), lines: [{ ...line, eventLayers: [{ id: 'base', moveXEvents: [{ ...event, startTime: [0, 0, 1] }] }] }] })).toBe(false);
+  expect(chart({ ...baseChart(), lines: [{ ...line, extended: [{ id: 'appearance', scaleYEvents: [{ ...event, easingType: 30 }] }] }] })).toBe(false);
 });
 
 it('rejects unknown keys and numeric note types', () => {

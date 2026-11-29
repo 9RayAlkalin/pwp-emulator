@@ -73,9 +73,9 @@ FFmpeg 依赖保留 MIT / GPL-2.0-or-later 等上游许可，声明见 [third-pa
 
 | 平台 | GitHub Actions 产物 |
 | --- | --- |
-| Windows x64 | NSIS 安装程序 `.exe`，需要 WebView2 |
-| macOS 15.4+ | Apple Silicon / Intel 通用 `.dmg`。最低系统版本取决于内置 Ogg 音频的 WebKit 支持 |
-| Android 7.0+ | ARM64 / x86_64 `.apk`，使用 Gradle 调试密钥签名供侧载测试 |
+| Windows ARM64 | NSIS 安装程序 `.exe`，需要 WebView2 |
+| macOS 15.4+ | Apple Silicon（ARM64）`.dmg`。最低系统版本取决于内置 Ogg 音频的 WebKit 支持 |
+| Android 7.0+ | ARM64（`arm64-v8a`）`.apk`，使用 Gradle 调试密钥签名供侧载测试 |
 
 在 GitHub Actions 的 **Native builds** 下载产物。工作流可手动运行，也在 PR、推送 `master` 或 `codex/**` 分支以及 `v*` 标签时运行。Windows 和 macOS 产物未配置发行证书或 Apple 公证。
 
@@ -89,9 +89,9 @@ pnpm tauri dev
 Android 本地打包另需 JDK 21、Android SDK 37.0、Build Tools 37.0.0 和 NDK 28.2.13676358。设置 `ANDROID_HOME` 和 `NDK_HOME` 后运行：
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup target add aarch64-linux-android
 pnpm tauri android init --ci --skip-targets-install
 pnpm tauri icon src-tauri/icon.svg
 node scripts/android.mjs
-pnpm tauri android build --apk --target aarch64 x86_64
+pnpm tauri android build --apk --target aarch64
 ```

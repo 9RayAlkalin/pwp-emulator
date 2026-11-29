@@ -183,6 +183,10 @@
           "type": "array",
           "items": { "$ref": "#/$defs/eventLayer" }
         },
+        "extended": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/extendedEventLayer" }
+        },
         "notes": {
           "type": "array",
           "items": { "$ref": "#/$defs/note" }
@@ -191,50 +195,51 @@
     },
     "eventLayer": {
       "type": "object",
-      "required": ["id", "events"],
+      "required": ["id"],
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "events": { "$ref": "#/$defs/lineEvents" }
+        "moveXEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scalarEvent" }
+        },
+        "moveYEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scalarEvent" }
+        },
+        "rotateEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scalarEvent" }
+        },
+        "alphaEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scalarEvent" }
+        },
+        "speedEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/scalarEvent" }
+        }
       }
     },
-    "lineEvents": {
+    "extendedEventLayer": {
       "type": "object",
+      "required": ["id"],
       "additionalProperties": false,
       "properties": {
-        "positionX": {
+        "id": { "$ref": "#/$defs/id" },
+        "scaleXEvents": {
           "type": "array",
           "items": { "$ref": "#/$defs/scalarEvent" }
         },
-        "positionY": {
+        "scaleYEvents": {
           "type": "array",
           "items": { "$ref": "#/$defs/scalarEvent" }
         },
-        "rotation": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/scalarEvent" }
-        },
-        "opacity": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/scalarEvent" }
-        },
-        "scrollSpeed": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/scalarEvent" }
-        },
-        "scaleX": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/scalarEvent" }
-        },
-        "scaleY": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/scalarEvent" }
-        },
-        "color": {
+        "colorEvents": {
           "type": "array",
           "items": { "$ref": "#/$defs/colorEvent" }
         },
-        "text": {
+        "textEvents": {
           "type": "array",
           "items": { "$ref": "#/$defs/textEvent" }
         }
@@ -242,38 +247,38 @@
     },
     "scalarEvent": {
       "type": "object",
-      "required": ["startBeat", "endBeat", "from", "to"],
+      "required": ["startTime", "endTime", "start", "end"],
       "additionalProperties": false,
       "properties": {
-        "startBeat": { "type": "number" },
-        "endBeat": { "type": "number" },
-        "easing": { "$ref": "#/$defs/easing" },
-        "from": { "type": "number" },
-        "to": { "type": "number" }
+        "startTime": { "type": "number" },
+        "endTime": { "type": "number" },
+        "easingType": { "$ref": "#/$defs/easing" },
+        "start": { "type": "number" },
+        "end": { "type": "number" }
       }
     },
     "colorEvent": {
       "type": "object",
-      "required": ["startBeat", "endBeat", "from", "to"],
+      "required": ["startTime", "endTime", "start", "end"],
       "additionalProperties": false,
       "properties": {
-        "startBeat": { "type": "number" },
-        "endBeat": { "type": "number" },
-        "easing": { "$ref": "#/$defs/easing" },
-        "from": { "$ref": "#/$defs/color" },
-        "to": { "$ref": "#/$defs/color" }
+        "startTime": { "type": "number" },
+        "endTime": { "type": "number" },
+        "easingType": { "$ref": "#/$defs/easing" },
+        "start": { "$ref": "#/$defs/color" },
+        "end": { "$ref": "#/$defs/color" }
       }
     },
     "textEvent": {
       "type": "object",
-      "required": ["startBeat", "endBeat", "from", "to"],
+      "required": ["startTime", "endTime", "start", "end"],
       "additionalProperties": false,
       "properties": {
-        "startBeat": { "type": "number" },
-        "endBeat": { "type": "number" },
-        "easing": { "$ref": "#/$defs/easing" },
-        "from": { "type": "string" },
-        "to": { "type": "string" },
+        "startTime": { "type": "number" },
+        "endTime": { "type": "number" },
+        "easingType": { "$ref": "#/$defs/easing" },
+        "start": { "type": "string" },
+        "end": { "type": "string" },
         "font": { "$ref": "#/$defs/id" }
       }
     },
