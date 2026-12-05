@@ -7,6 +7,9 @@ interface Raster { image: HTMLCanvasElement; left: number; top: number; }
 export class HudTextRenderer {
   private readonly cache = new Map<string, Raster>();
   private readonly scratch = document.createElement('canvas');
+
+  constructor(private readonly fontFamily = 'PhiHUD, sans-serif') {}
+
   draw(ctx: CanvasRenderingContext2D, value: unknown, size: number, align: CanvasTextAlign,
        x: number, y: number, maxWidth: number, metrics?: HudFontMetrics, tint?: string): void {
     const text = String(value);
@@ -18,7 +21,7 @@ export class HudTextRenderer {
     if (!(density > 0)) return;
     const known = table && chars.every(char => table[char]);
     const measure = this.scratch.getContext('2d')!;
-    measure.font = `400 ${size}px PhiHUD, sans-serif`;
+    measure.font = `400 ${size}px ${this.fontFamily}`;
     const width = known ? chars.reduce((sum, char) => sum + table[char].advance, 0) : measure.measureText(text).width;
     const fit = width > maxWidth ? maxWidth / width : 1;
     const pixelSize = size * fit * density;
@@ -62,7 +65,7 @@ export class HudTextRenderer {
     const factor = 4;
     const scratch = this.scratch;
     let context = scratch.getContext('2d')!;
-    context.font = `400 ${pixelSize}px PhiHUD, sans-serif`;
+    context.font = `400 ${pixelSize}px ${this.fontFamily}`;
     const bounds = context.measureText(text);
     const left = Math.floor(-bounds.actualBoundingBoxLeft) - 2;
     const top = Math.floor(-bounds.actualBoundingBoxAscent) - 2;
@@ -72,7 +75,7 @@ export class HudTextRenderer {
     scratch.height = height * factor;
     context = scratch.getContext('2d')!;
     context.scale(factor, factor);
-    context.font = `400 ${pixelSize}px PhiHUD, sans-serif`;
+    context.font = `400 ${pixelSize}px ${this.fontFamily}`;
     context.textBaseline = 'alphabetic';
     context.fillStyle = tint ?? '#fff';
     context.fillText(text, -left, -top);

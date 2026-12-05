@@ -107,6 +107,11 @@
             <summary>设置</summary>
             <div class="settings-body">
                 <p><label><input data-setting="skipLoadingAnimation" type="checkbox">跳过加载动画</label></p>
+                <fieldset>
+                    <legend>游玩与过场界面</legend>
+                    <p><label>UI 样式 <select data-setting="gameHudStyle"><option value="modern">现代（默认）</option><option value="legacy">1.x（参考 1.6.5）</option></select></label>
+                        <label><input data-setting="showSongNameBar" type="checkbox">显示曲目侧标</label></p>
+                </fieldset>
                 <fieldset id="player-profile">
                     <legend>玩家资料</legend>
                     <p><label>名称 <input data-setting="playerName" type="text" maxlength="20" value="9RayAlkalin"></label>

@@ -1,4 +1,5 @@
 import { avatarId } from '../ui/profile';
+import type { GameHudStyle } from '../ui/hud/layout';
 
 export interface Settings {
   autoplay: boolean;
@@ -13,6 +14,8 @@ export interface Settings {
   apFcIndicator: boolean;
   fullscreen: boolean;
   skipLoadingAnimation: boolean;
+  gameHudStyle: GameHudStyle;
+  showSongNameBar: boolean;
   playerName: string;
   playerId: string;
   playerAvatar: string;
@@ -33,6 +36,7 @@ export const defaults: Settings = {
   playerName: '9RayAlkalin', playerId: '00000000', playerAvatar: 'OblivionPHIN', playerRks: 16.08, playerChallengeModeRank: 48,
   playerChallengeModeTier: 3, playerShowName: true,
   skipLoadingAnimation: false,
+  gameHudStyle: 'modern', showSongNameBar: false,
   collectionDisplay: 'auto', collectionType: 'data', collectionAmount: 1, collectionName: '',
 };
 export function loadSettings(): Settings {
@@ -47,6 +51,7 @@ export function loadSettings(): Settings {
     for (const key of ['volume', 'hitVolume', 'brightness'] as const) result[key] = Math.min(1, Math.max(0, result[key]));
     result.noteScale = Math.min(1.5, Math.max(0.5, result.noteScale));
     result.chartAspectRatio = Math.min(4, Math.max(0, result.chartAspectRatio));
+    if (result.gameHudStyle !== 'modern' && result.gameHudStyle !== 'legacy') result.gameHudStyle = defaults.gameHudStyle;
     result.playerName = result.playerName.trim().slice(0, 20) || defaults.playerName;
     result.playerId = result.playerId.replace(/\D/g, '').slice(0, 12).padStart(8, '0');
     result.playerRks = Math.min(20, Math.max(0, result.playerRks));

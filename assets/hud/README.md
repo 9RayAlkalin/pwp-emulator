@@ -73,3 +73,12 @@ pivot=(1,0)。保留现有运行时坐标。
 验证覆盖 1×/1.25×/2× 像素密度、动态密度变化、外部新字符、短视频导出与尺寸恢复，以及 2× 下的 block 触摸和滤波行为。24 个测试、类型检查及生产构建通过。前后截图与验证记录见工作区 `research/generated/hud-sharpness/`，说明见 `research/notes/hud-sharpness.md`。
 
 2026-11-07 字重回归修正：浏览器直接在目标字号绘字曾增加笔画覆盖量，已改为上述 4× 栅格化缓存。同一分数截图在 DPR=2 下，原始版本覆盖量约739.44、直接绘字约817.66、当前约739.15（归一到 CSS 像素面积，特定样例）。对应截图见工作区 `research/generated/hud-weight/comparison.png`。
+
+## 1.x 选项与曲目侧标
+
+- `pause-legacy.png`：1.6.5(42) 的 `sharedassets6.assets` Sprite `139`，37×41，含旧版阴影。
+- 同文件的进度条 Sprite `133` 与现有 `progress.png` 逐字节相同，1.x 复用贴图，采用旧版的尺寸。
+- `../fonts/Exo-Medium.ttf`：同 APK 的 `sharedassets2.assets` Font `84`，字体未修改；授权见 `../fonts/Exo-OFL.txt`。
+- 曲目侧标取自 1.6.5 `level6` 与 2.1.4 `level12` 的 `SongsNameBar`，用 Canvas 绘制实心白矩形。它随曲名应用 `attachUI`，但可单独隐藏。
+
+1.x 也切换加载、入场、暂停／恢复和结算的画面，不改变计分或谱面行为。

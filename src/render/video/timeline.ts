@@ -8,10 +8,10 @@ export interface ExportTimeline {
   resultSeconds: number; duration: number;
 }
 
-export function exportTimeline(start: number, end: number, scenes: ExportScenes, loadingExit: number): ExportTimeline {
+export function exportTimeline(start: number, end: number, scenes: ExportScenes, loadingExit: number, openingSeconds = gameplayOpeningSeconds): ExportTimeline {
   const loading = scenes.loading ? loadingDisplaySeconds : 0;
   const exit = scenes.loading ? loadingExit : 0;
-  const opening = scenes.loading || start === 0 ? gameplayOpeningSeconds : 0;
+  const opening = scenes.loading || start === 0 ? openingSeconds : 0;
   const musicStart = loading + exit + opening;
   const musicEnd = musicStart + Math.max(0, end - start);
   const endingStart = musicEnd + (scenes.result ? .2 : 0);

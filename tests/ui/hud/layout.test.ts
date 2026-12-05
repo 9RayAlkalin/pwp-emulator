@@ -64,3 +64,32 @@ it('preserves the native progress sprite size and top height on standard viewpor
     expect(gameHudLayout(w,h).progress).toMatchObject({width:1919,height:11});
   }
 });
+
+it.each(['modern', 'legacy'] as const)('keeps the %s name bar beside the title and inside the chart viewport', style => {
+  const native = gameHudLayout(1600, 900, undefined, style);
+  const inset = gameHudLayout(2100, 900, { left: 450, width: 1200 }, style);
+  for (const hud of [native, inset]) {
+    const { song, songBar } = hud;
+    expect(songBar.x).toBeGreaterThan(hud.left);
+    expect(song.x - (songBar.x + songBar.width / 2)).toBeCloseTo(14.752);
+    expect(songBar.y + songBar.height / 2).toBeCloseTo(hud.height - 48.9);
+    expect(hudPointCovered(songBar.x, songBar.y, hud)).toBe(false);
+  }
+  expect(inset.songBar.x - inset.left).toBeCloseTo(native.songBar.x - native.left);
+  expect(inset.songBar).toMatchObject({ width: native.songBar.width, height: native.songBar.height });
+});
+
+it('uses 1.x typography and sprite geometry without moving the pause hitbox or shrinking for cover', () => {
+  const bounds = { left: 200, width: 1200 };
+  const modern = gameHudLayout(1600, 900, bounds);
+  const legacy = gameHudLayout(1600, 900, bounds, 'legacy');
+  expect(legacy.pause).toEqual(modern.pause);
+  expect(legacy.cover).toEqual(modern.cover);
+  expect(legacy.scale).toEqual(modern.scale);
+  expect(legacy.song.size).toBe(33);
+  expect(legacy.combo_text).toMatchObject({ size: 34.74, label: 'combo' });
+  expect(modern.combo_text.label).toBe('COMBO');
+  expect(legacy.progress).toMatchObject({ width: 1975.13, height: 10.186, span: modern.progress.span });
+  const wide = gameHudLayout(2400, 900, { left: 0, width: 2400 }, 'legacy').progress;
+  expect(wide.width).toBe(wide.span);
+});

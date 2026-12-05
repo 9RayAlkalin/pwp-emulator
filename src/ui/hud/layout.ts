@@ -2,7 +2,9 @@ import type { ChartLine, HudElement } from '../../chart/types';
 import { lineAppearance, type LineState } from '../../chart/animation/state';
 import { defaultChartAspect, type ChartViewport } from '../../chart/geometry/viewport';
 
-export function gameHudLayout(w: number, h: number, bounds?: Pick<ChartViewport, 'left' | 'width'>) {
+export type GameHudStyle = 'modern' | 'legacy';
+
+export function gameHudLayout(w: number, h: number, bounds?: Pick<ChartViewport, 'left' | 'width'>, style: GameHudStyle = 'modern') {
   // Keep screen-height sizing. Chart bounds move only the side anchors;
   // a narrower chart must never scale down HUD text or controls.
   const scale = h / 1000;
@@ -11,17 +13,24 @@ export function gameHudLayout(w: number, h: number, bounds?: Pick<ChartViewport,
   const left = bounds ? bounds.left / scale : width / 2 - half_width;
   const right = bounds ? (bounds.left + bounds.width) / scale : width / 2 + half_width;
   const progressSpan = right - left;
+  const legacy = style === 'legacy';
+  // 1.6.5 level6 stores its HUD in world units (orthographic half-height 5).
+  const nameInset = legacy ? 45.689 : 40;
+  const nameY = height - (legacy ? 43.3 : 49.8);
+  const barWidth = 6.482, barHeight = 33.336;
   return { scale, width, height, half_width, left, right,
     pause: { x: left + 50.589 - 34.262 / 2, y: 55.7 - 37.966 / 2, width: 34.262, height: 37.966 },
-    score: { x: right - 37.39, y: 54.3 },
-    combo: { x: width / 2, y: 48 },
-    combo_text: { x: width / 2, y: 95 },
-    song: { x: left + 40, y: height - 49.8 },
-    level: { x: right - 40, y: height - 49.8 },
+    score: { x: right - (legacy ? 35.21 : 37.39), y: 54.3, size: legacy ? 50.18 : 50 },
+    combo: { x: width / 2, y: 48, size: legacy ? 69.48 : 70 },
+    combo_text: { x: width / 2, y: 95, size: legacy ? 34.74 : 24, label: legacy ? 'combo' : 'COMBO' },
+    song: { x: left + nameInset, y: nameY, size: legacy ? 33 : 36 },
+    level: { x: right - nameInset, y: nameY, size: legacy ? 33 : 36 },
+    // SongsNameBar, positioned relative to the title so both follow attachUI.
+    songBar: { x: left + nameInset - 14.752 - barWidth / 2, y: height - 48.9 - barHeight / 2,
+      width: barWidth, height: barHeight },
     cover: { left: bounds ? left : width / 2 - 888.8889, right: bounds ? right : width / 2 + 888.8889, width: 1000 },
-    // The original sprite covers the native 16:9 range. Wider adapted charts
-    // need enough image behind the moving right edge to keep the left filled.
-    progress: { left, span: progressSpan, width: Math.max(1919, progressSpan), height: 11 } };
+    // Wider adapted charts need enough image behind the moving right edge.
+    progress: { left, span: progressSpan, width: Math.max(legacy ? 1975.13 : 1919, progressSpan), height: legacy ? 10.186 : 11 } };
 }
 
 export interface HudAttachment { dx: number; dy: number; rotation: number; scaleX: number; scaleY: number; alpha: number; color?: string; }

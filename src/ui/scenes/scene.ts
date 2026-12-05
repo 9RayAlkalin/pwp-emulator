@@ -131,6 +131,7 @@ export class Scene {
 
   nextTip(): string { return this.activeTip = this.tips[Math.floor(Math.random() * this.tips.length)] || ''; }
   avatars(): readonly AvatarEntry[] { return this.avatarEntries; }
+  avatar(value: string): HTMLImageElement | undefined { return this.images.get('profile-' + avatarId(value)); }
 
   async loadAvatar(value: string): Promise<void> {
     const id = avatarId(value);

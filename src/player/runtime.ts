@@ -16,7 +16,8 @@ import { MusicLowPass } from '../audio/filter';
 import { Spectrum, spectrumCadence } from '../audio/spectrum';
 import { drawScriptOverlay } from '../render/script';
 import { Scene, type SceneView } from '../ui/scenes/scene';
-import { entrancePhase, loadingDisplaySeconds, gameplayOpeningSeconds, gameplayEndingSeconds } from '../ui/scenes/transitions';
+import { LegacyScene } from '../ui/scenes/legacy';
+import { entrancePhase, loadingDisplaySeconds, gameplayOpeningSeconds, gameplayEndingSeconds, legacyTiming } from '../ui/scenes/transitions';
 import { recordResult } from '../ui/results/records';
 import { bindExportSettings } from '../ui/video/settings';
 import { exportFrame, exportTimeline, type ExportScenes, type ExportTimeline } from '../render/video/timeline';
@@ -172,6 +173,11 @@ let judgementSeconds = 0;
 judge.now = () => judgementSeconds + (clock.running ? Math.max(0, (performance.now() - judgeFrameTime) / 1000) : 0);
 const hit_effects = new HitEffectRenderer();
 const originalUI = new Scene();
+const legacyUI = new LegacyScene();
+const useLegacyUI = () => settings.gameHudStyle === 'legacy';
+const loadingExitTime = () => useLegacyUI() ? legacyTiming.loadingExit : originalUI.duration('StartInfoFadeOut');
+const gameplayOpeningTime = () => useLegacyUI() ? legacyTiming.opening : gameplayOpeningSeconds;
+const resumeTime = () => useLegacyUI() ? legacyTiming.resume : originalUI.duration('Continue');
 const blockFeedback = new BlockTouchFeedback();
 const blockAudio = new MusicLowPass(actx);
 judge.isBlocked = (x, y, time, width, height) => {
@@ -235,12 +241,13 @@ const transitionScene = (to: string) => {
         : 'loading-out';
     C.scene = to;
     cv.dataset.scene = to;
-    const duration = to === 'result' ? originalUI.duration('LevelOvarAnimation')
+    const duration = to === 'result' ? (useLegacyUI() ? legacyTiming.result : originalUI.duration('LevelOvarAnimation'))
         : to === 'game-over' ? gameplayEndingSeconds
-        : to === 'game-opening' ? gameplayOpeningSeconds
-        : to === 'loading-exit' ? originalUI.duration('StartInfoFadeOut')
-        : to === 'loading' ? originalUI.duration('LevelStart')
-        : from === 'pause' && to === 'game' ? originalUI.duration('Continue')
+        : to === 'game-opening' ? gameplayOpeningTime()
+        : to === 'loading-exit' ? loadingExitTime()
+        : to === 'loading' ? (useLegacyUI() ? loadingDisplaySeconds : originalUI.duration('LevelStart'))
+        : to === 'pause' && useLegacyUI() ? legacyTiming.pause
+        : from === 'pause' && to === 'game' ? resumeTime()
         : .5;
     C.sceneTransition = { from, to, start: sceneNow(), duration, kind };
     if (to === 'result') {
@@ -637,25 +644,49 @@ const load_audioele = async (url, on_progress?): Promise<HTMLAudioElement> => {
 // LevelControl.Start 加载 IllustrationBlur（256×135 / 6.25 PPU），不是高清曲绘。
 // BackgroundScaler 的世界大小仍为40.96×21.6、scale=.463，宽屏继续等比放大。
 // LeTai.Asset.TranslucentImage.ScalableBlur 再对屏幕捕获做四对角采样。
-let game_background_cache: { image: any; fx: any; width: number; height: number; canvas: HTMLCanvasElement;
-    shaded?: { dim: number; canvas: HTMLCanvasElement } } | null = null;
-const game_background = (w, h) => {
-    const image = C.chart.background || C.chart.image;
+interface GameBackground {
+    image: HTMLImageElement; fx: any; width: number; height: number; canvas: HTMLCanvasElement;
+    shaded?: { dim: number; canvas: HTMLCanvasElement };
+}
+let game_background_cache: { modern?: GameBackground; legacy?: GameBackground } = {};
+// 1.6.5 takes a pre-blurred sprite. Approximate it for imported charts without
+// a background asset at the old 512×270 reference resolution, not per screen pixel.
+const legacy_backgrounds = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
+const legacy_background_sprite = (illustration: HTMLImageElement) => {
+    const cached = legacy_backgrounds.get(illustration);
+    if (cached) return cached;
+    const sprite = document.createElement('canvas');
+    const width = 512, pad = 6;
+    const height = Math.max(1, Math.round(width * illustration.height / illustration.width));
+    sprite.width = width; sprite.height = height;
+    const ctx = sprite.getContext('2d')!;
+    // Overscan keeps the blur from blending transparent pixels at the edges.
+    ctx.filter = 'blur(2px)';
+    ctx.drawImage(illustration, -pad, -pad, width + pad * 2, height + pad * 2);
+    legacy_backgrounds.set(illustration, sprite);
+    return sprite;
+};
+const game_background = (w: number, h: number, legacy = settings.gameHudStyle === 'legacy') => {
+    const image: HTMLImageElement = C.chart.background || C.chart.image;
     // 首个普通谱的背景绘制早于apply_postfx：在这里先建GL，不能缓存未模糊的首帧。
-    if (!C.fx && !C.fx_failed) {
+    if (!legacy && !C.fx && !C.fx_failed) {
         try { C.fx = fx_init(); }
         catch (e) { console.error("背景 WebGL 初始化失败：", e); }
         if (!C.fx) C.fx_failed = true;
     }
-    const F = C.fx;
-    const old = game_background_cache;
+    const F = legacy ? null : C.fx;
+    const key = legacy ? 'legacy' : 'modern';
+    const old = game_background_cache[key];
     if (old && old.image === image && old.fx === F && old.width === w && old.height === h) return old;
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const bctx = canvas.getContext("2d")!;
-    const scale = h / image.height * 1.00008 * Math.max(1, (w / h) / (image.width / image.height));
-    bctx.drawImage(image, (w - image.width * scale) / 2, (h - image.height * scale) / 2,
-        image.width * scale, image.height * scale);
+    const source = legacy && !C.chart.background ? legacy_background_sprite(image) : image;
+    const scale = h / source.height * 1.00008 * Math.max(1, (w / h) / (source.width / source.height));
+    if (legacy) bctx.fillRect(0, 0, w, h); // Black camera clear behind the sprite.
+    bctx.drawImage(source, (w - source.width * scale) / 2, (h - source.height * scale) / 2,
+        source.width * scale, source.height * scale);
+    if (legacy) return game_background_cache[key] = { image, fx: F, width: w, height: h, canvas };
     if (F) {
         const gl = F.gl;
         const tex = F.background;
@@ -698,8 +729,7 @@ const game_background = (w, h) => {
         pixels.data[i + 3] = 255;
     }
     bctx.putImageData(pixels, 0, 0);
-    game_background_cache = { image, fx: F, width: w, height: h, canvas };
-    return game_background_cache;
+    return game_background_cache[key] = { image, fx: F, width: w, height: h, canvas };
 };
 
 const cv_put_color = (canvas, color) => {
@@ -2804,13 +2834,13 @@ const render = async () => {
             }
             if (C.entrance?.painted) {
                 const now = sceneNow();
-                const phase = entrancePhase(C.entrance.start, now, C.entrance.skip, originalUI.duration('StartInfoFadeOut'));
+                const phase = entrancePhase(C.entrance.start, now, C.entrance.skip, loadingExitTime(), gameplayOpeningTime());
                 if (phase === 'enter' && C.scene === 'loading') {
                     transitionScene('loading-exit');
                     C.sceneTransition.start = C.entrance.start + loadingDisplaySeconds;
                 } else if (phase === 'opening' && C.scene !== 'game-opening') {
                     transitionScene('game-opening');
-                    C.sceneTransition.start = C.entrance.start + (C.entrance.skip ? 0 : loadingDisplaySeconds + originalUI.duration('StartInfoFadeOut'));
+                    C.sceneTransition.start = C.entrance.start + (C.entrance.skip ? 0 : loadingDisplaySeconds + loadingExitTime());
                 } else if (phase === 'game') {
                     const musicTime = C.entrance.musicTime;
                     C.entrance = null;
@@ -2942,7 +2972,7 @@ const export_video = async (opt: ExportOptions = {}, controller = new AbortContr
     let end = opt.end != null ? +opt.end : dur;
     if (!(end > start)) end = Math.max(dur, start + 1);
     end = Math.min(end, Math.max(dur, start) + 10);          // 尾部最多多渲 10s
-    const plan = exportTimeline(start, end, opt, originalUI.duration('StartInfoFadeOut'));
+    const plan = exportTimeline(start, end, opt, loadingExitTime(), gameplayOpeningTime());
     const total = Math.max(1, Math.ceil(plan.duration * fps));
     const mbps = (opt.bitrate || 0) > 0 ? +opt.bitrate!
                                  : Math.max(1, w * h * fps * 0.08 / 1e6);
@@ -3028,7 +3058,7 @@ const export_video = async (opt: ExportOptions = {}, controller = new AbortContr
         if (m && volumeBefore !== undefined) m.volume = volumeBefore;
         C.video_export_active = false;
         C.video_export_cancelled = false;
-        if (game_background_cache?.shaded) game_background_cache.shaded = undefined;
+        for (const backdrop of Object.values(game_background_cache)) backdrop.shaded = undefined;
         const exportSeconds = sceneNow() - startedAt;
         Object.assign(C, sceneBefore);
         C.sceneTransition.start += exportSeconds;
@@ -3228,7 +3258,7 @@ const runExportQueue = async () => {
 const export_est_update = () => {
     const o = export_collect_opt();
     ui.export_result_seconds.disabled = !o.result;
-    const dur = exportTimeline(o.start, o.end, o, originalUI.duration('StartInfoFadeOut')).duration;
+    const dur = exportTimeline(o.start, o.end, o, loadingExitTime(), gameplayOpeningTime()).duration;
     const n = Math.max(1, Math.ceil(dur * o.fps));
     const mbps = o.bitrate > 0 ? o.bitrate : auto_bitrate(o.width, o.height, o.fps);
     const mb = mbps * 1e6 / 8 * dur / 1048576;
@@ -3623,9 +3653,14 @@ const update_game_score = t => {
 
 const load_game_hud = async () => {
     const font = new FontFace("PhiHUD", `url("${R("/assets/fonts/PhiHUD.ttf")}")`);
+    const legacyFont = new FontFace("PhiHUDLegacy", `url("${R("/assets/fonts/Exo-Medium.ttf")}")`);
     await Promise.all([
         load_img(R("/assets/hud/pause.png")).then(img => C.game_hud.imgs.pause = img),
         load_img(R("/assets/hud/progress.png")).then(img => C.game_hud.imgs.progress = img),
+        load_img(R("/assets/hud/pause-legacy.png")).then(img => C.game_hud.imgs.legacyPause = img)
+            .catch(err => console.warn("1.x HUD 暂停图标载入失败：", err)),
+        legacyFont.load().then(face => document.fonts.add(face))
+            .catch(err => console.warn("1.x HUD 字体载入失败，使用备用字体：", err)),
         load_json(R("/assets/hud/glyphs.json"))
             .then(metrics => C.game_hud.font = { metrics })
             .catch(err => console.warn("HUD 字距数据载入失败，使用浏览器字距：", err)),
@@ -3641,16 +3676,25 @@ const load_game_hud = async () => {
 // UI 开场动画结束后父节点比例为 1；这里先复现正常游玩期间的布局。
 // HUD 大小仍按屏高；适配谱面的左右锚点取 cover 内侧，attachUI 再单独施加变换。
 const game_hud_layout = (w = cv.width, h = cv.height) =>
-    gameHudLayout(w, h, hasChartViewport(C.chart.data) ? chartViewport(w, h, resolveChartAspect(C.chart.data.aspectRatio, settings?.chartAspectRatio)) : undefined);
+    gameHudLayout(w, h, hasChartViewport(C.chart.data) ? chartViewport(w, h, resolveChartAspect(C.chart.data.aspectRatio, settings?.chartAspectRatio)) : undefined,
+        settings.gameHudStyle);
 
-// UI/TranslucentImage：黑色 Image、spriteBlending=.5、vibrancy=1 时，
-// flatten 项为0，最终 RGB = .5 * clamp(blurredBackground + .02, 0, 1)，alpha=1。
-// source 相机只拍摄 Layer8 背景，开场拍摄后停用；侧边不能采样含 note/后期的当前帧。
-const game_cover_image = () => {
-    return game_background(cv.width, cv.height)!.canvas;
+// 1.6.5 level6 SpriteRenderer 129/133: RGB 35/255, alpha 125/255.
+const legacy_side_covers = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+const legacy_side_cover = (source: HTMLCanvasElement) => {
+    const cached = legacy_side_covers.get(source);
+    if (cached) return cached;
+    const cover = document.createElement('canvas');
+    cover.width = source.width; cover.height = source.height;
+    const ctx = cover.getContext('2d')!;
+    ctx.drawImage(source, 0, 0);
+    ctx.fillRectEx(0, 0, cover.width, cover.height, `rgba(35,35,35,${125 / 255})`);
+    legacy_side_covers.set(source, cover);
+    return cover;
 };
 
-const draw_game_cover = (ctx: CanvasRenderingContext2D, layout) => {
+// Side masks use the static background, never a frame containing notes or effects.
+const draw_game_cover = (ctx: CanvasRenderingContext2D, layout: ReturnType<typeof gameHudLayout>, legacy: boolean) => {
     const cover = layout.cover;
     if (cover.left <= 0) return;
     ctx.save();
@@ -3658,15 +3702,19 @@ const draw_game_cover = (ctx: CanvasRenderingContext2D, layout) => {
     ctx.rect(cover.left - cover.width, 0, cover.width, layout.height);
     ctx.rect(cover.right, 0, cover.width, layout.height);
     ctx.clip();
-    ctx.drawImage(game_cover_image(), 0, 0, layout.width, layout.height);
+    // 1.6.5 level6: LevelBackground sprite under the semitransparent UI side panels.
+    // Flatten the opaque mask before applying the opening/closing transition opacity.
+    const { canvas } = game_background(cv.width, cv.height, legacy);
+    if (legacy) {
+        const mask = legacy_side_cover(canvas);
+        ctx.drawImage(mask, 0, 0, layout.width, layout.height);
+    } else ctx.drawImage(canvas, 0, 0, layout.width, layout.height);
     ctx.restore();
 };
 
 // Preserve original advances while avoiding weight inflation from small-size hinting.
 const hud_text = new HudTextRenderer();
-const draw_game_text = (ctx: CanvasRenderingContext2D, value, size, align: CanvasTextAlign, x, y, max_width, tint?: string) => {
-    hud_text.draw(ctx, value, size, align, x, y, max_width, C.game_hud.font?.metrics, tint);
-};
+const legacy_hud_text = new HudTextRenderer('PhiHUDLegacy, PhiHUD, sans-serif');
 
 const game_hud_attachment = (element: HudElement, t: number, layout = game_hud_layout()) =>
     hudAttachment(C.chart.data.judgeLineList, element, t, (line, time) => (line as any).get_state(time), layout.width, layout.height);
@@ -3684,7 +3732,11 @@ const draw_game_hud = (ctx: CanvasRenderingContext2D, t_raw: number, scaleY = 1,
     }
     const hud = C.game_hud;
     const display = chartScript?.overlay.display;
+    const legacy = settings.gameHudStyle === 'legacy';
     const layout = game_hud_layout();
+    const renderer = legacy ? legacy_hud_text : hud_text;
+    const metrics = legacy ? undefined : hud.font?.metrics;
+    const pauseImage = (legacy && hud.imgs.legacyPause) || hud.imgs.pause;
     const chartTime = t_raw - C.chart.data.offset + settings.offset / 1000;
     let hudTint: string | undefined;
     const attached = (element: HudElement, x: number, y: number, draw: () => void) => {
@@ -3708,31 +3760,36 @@ const draw_game_hud = (ctx: CanvasRenderingContext2D, t_raw: number, scaleY = 1,
             0, bar.width, bar.height));
     }
     const button = layout.pause;
-    if (hud.imgs.pause) attached('pause', button.x, button.y,
-        () => ctx.drawImage(sprite_tints.get(hud.imgs.pause, hudTint), button.x, button.y, button.width, button.height));
+    if (pauseImage) attached('pause', button.x, button.y,
+        () => ctx.drawImage(sprite_tints.get(pauseImage, hudTint), button.x, button.y, button.width, button.height));
 
-    const text = (value, size, align: CanvasTextAlign, x, y, max_width) => draw_game_text(ctx, value, size, align, x, y, max_width, hudTint);
+    const text = (value, { size, x, y }: typeof layout.score, align: CanvasTextAlign, maxWidth: number) =>
+        renderer.draw(ctx, value, size, align, x, y, maxWidth, metrics, hudTint);
+    const { score, combo, combo_text, song, songBar, level } = layout;
     // Text is drawn about its vertical centre, while RPE attachUI pivots
     // are the top-right score corner and the bottom corners of name/level.
-    attached('score', layout.score.x, layout.score.y - 50 / 2,
-        () => text(String(Math.round(display?.score ?? hud.score)).padStart(7, "0"), 50, "right", layout.score.x, layout.score.y, 400));
+    attached('score', score.x, score.y - score.size / 2,
+        () => text(String(Math.round(display?.score ?? hud.score)).padStart(7, "0"), score, "right", 400));
     if (hud.combo > 2 || display?.combo) {
-        attached('combonumber', layout.combo.x, layout.combo.y,
-            () => text(display?.combo || hud.combo, 70, "center", layout.combo.x, layout.combo.y, 400));
+        attached('combonumber', combo.x, combo.y, () => text(display?.combo || hud.combo, combo, "center", 400));
         ctx.save(); ctx.globalAlpha *= comboAlpha;
-        attached('combo', layout.combo_text.x, layout.combo_text.y,
-            () => text("COMBO", 24, "center", layout.combo_text.x, layout.combo_text.y, 200)); ctx.restore();
+        attached('combo', combo_text.x, combo_text.y, () => text(combo_text.label, combo_text, "center", 200)); ctx.restore();
     }
-    const name_width = Math.min(650, Math.max(1, (layout.level.x - layout.song.x - 24) / 2));
-    attached('name', layout.song.x, layout.song.y + 36 / 2,
-        () => text(C.chart.info.name || "", 36, "left", layout.song.x, layout.song.y, name_width));
+    const name_width = Math.min(650, Math.max(1, (level.x - song.x - 24) / 2));
+    const songName = C.chart.info.name || "";
+    attached('name', song.x, song.y + song.size / 2, () => {
+        if (settings.showSongNameBar && songName) {
+            ctx.fillStyle = hudTint ?? "#fff";
+            ctx.fillRect(songBar.x, songBar.y, songBar.width, songBar.height);
+        }
+        text(songName, song, "left", name_width);
+    });
     // Gameplay 难度只显示整数部分（16.5 → 16），保留谱面库及原始定数。
-    const level = (display?.level ?? C.chart.info.level ?? "").replace(/(\d+)\.\d+/g, "$1");
-    attached('level', layout.level.x, layout.level.y + 36 / 2,
-        () => text(level, 36, "right", layout.level.x, layout.level.y, name_width));
+    const levelText = (display?.level ?? C.chart.info.level ?? "").replace(/(\d+)\.\d+/g, "$1");
+    attached('level', level.x, level.y + level.size / 2, () => text(levelText, level, "right", name_width));
     // Cover overlays the entire HUD, including any attachUI-transformed parts.
     // Keep the animation transform intact; do not clamp or rescale HUD elements.
-    ctx.save(); ctx.globalAlpha *= sideBlend; draw_game_cover(ctx, layout); ctx.restore();
+    ctx.save(); ctx.globalAlpha *= sideBlend; draw_game_cover(ctx, layout, legacy); ctx.restore();
     ctx.restore();
 };
 
@@ -3754,6 +3811,30 @@ const draw_script_hud = (ctx: CanvasRenderingContext2D) => {
 
 const drawGameplayTransition = (ctx: CanvasRenderingContext2D, elapsed: number, ending: boolean, musicTime = get_time()) => {
     const width = cv.width, height = cv.height, clip = ending ? 'LevelOver' : 'LevelStart_0';
+    if (useLegacyUI()) {
+        const { canvas } = game_background(width, height, true);
+        const dim = C.chart.data.rpen?.backgroundDim ?? (1 - settings.brightness);
+        const scaleY = legacyUI.sample(ending ? 'hudOut' : 'hudIn', elapsed, 1);
+        const comboAlpha = ending ? legacyUI.sample('comboOut', elapsed, 1) : 1;
+        ctx.save(); ctx.resetTransform(); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(canvas, 0, 0);
+        ctx.fillRectEx(0, 0, width, height, `rgba(0,0,0,${dim})`);
+        // Keep the standby line behind the credits; reveal the frozen chart just before play.
+        if (!ending && elapsed < legacyTiming.opening - 2 / 60) {
+            const span = game_chart_viewport().width * legacyUI.sample('lineScale', elapsed);
+            const thickness = .0075 * height;
+            ctx.fillRectEx((width - span) / 2, (height - thickness) / 2, span, thickness, '#ffffb4');
+        } else if (!ending) {
+            const time = musicTime - C.chart.data.offset + settings.offset / 1000;
+            render_scene(C.scene_cv.getContext('2d'), time, 'fg', true);
+            ctx.drawImage(C.scene_cv, 0, 0);
+        }
+        draw_game_hud(ctx, musicTime, scaleY, comboAlpha);
+        if (!ending) legacyUI.drawIntro(ctx, C.chart.info, elapsed);
+        ctx.restore();
+        drawGameplayWatermark(ctx, C.video_export_active || (ending ? C.resultAutoplay : settings.autoplay), scaleY);
+        return;
+    }
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, width, height);
     ctx.drawImage(game_background(width, height).canvas, 0, 0);
     const backdropAlpha = originalUI.sample(clip, null, 'm_Alpha', elapsed, ending ? 0 : .7);
@@ -3791,12 +3872,16 @@ const drawGameplayTransition = (ctx: CanvasRenderingContext2D, elapsed: number, 
 const drawSceneOverlay = (ctx: CanvasRenderingContext2D, scene = C.scene, elapsed = sceneNow() - C.sceneTransition.start, overrides: Partial<SceneView> = {}) => {
     const transition = C.sceneTransition;
     const inLoading = scene === 'loading' || scene === 'loading-exit';
+    const legacy = useLegacyUI();
+    const continuing = transition.kind === 'pause-out' && elapsed < resumeTime();
+    const leavingLoading = !legacy && transition.kind === 'loading-out' && elapsed < loadingExitTime();
+    if (!inLoading && scene !== 'pause' && scene !== 'result' && !continuing && !leavingLoading) return;
     const image = inLoading ? C.loadingImage || C.chart.image : C.chart.image;
     const info = inLoading ? C.loadingInfo || C.chart.info || { name: '', level: '' } : C.chart.info;
     const view = {
         info: inLoading && scriptLoadingLevel !== undefined ? { ...info, level: scriptLoadingLevel } : info,
         image: image?.complete && image.naturalWidth ? image : undefined,
-        background: C.chart.image ? game_background(cv.width, cv.height).canvas : undefined,
+        background: C.chart.image && (!legacy || scene === 'result') ? game_background(cv.width, cv.height, legacy).canvas : undefined,
         frame: undefined,
         settings,
         stats: C.resultStats || simulator.snapshot().stats,
@@ -3808,13 +3893,21 @@ const drawSceneOverlay = (ctx: CanvasRenderingContext2D, scene = C.scene, elapse
         tip: C.loadingTip,
         ...overrides,
     };
+    if (legacy) {
+        if (scene === 'loading' || scene === 'loading-exit') legacyUI.render(ctx, scene, view);
+        else if (scene === 'result') legacyUI.render(ctx, scene, view, originalUI.avatar(settings.playerAvatar));
+        else if (scene === 'pause' || continuing) legacyUI.render(ctx, scene === 'pause' ? 'pause' : 'continue', {
+            ...view, frame: C.pauseSnapshot || C.scene_cv,
+        });
+        return;
+    }
     if (scene === 'loading') originalUI.render(ctx, 'loading', { ...view, elapsed: 3.5, loadingTime: elapsed });
     else if (scene === 'loading-exit') originalUI.render(ctx, 'loading', { ...view, elapsed: 4 + elapsed, loadingTime: loadingDisplaySeconds + elapsed, fadeTime: elapsed });
     else if (scene === 'pause') originalUI.render(ctx, 'pause', { ...view, frame: C.pauseSnapshot || C.scene_cv });
     else if (scene === 'result') originalUI.render(ctx, 'result', view);
-    else if (transition.kind === 'pause-out' && elapsed < originalUI.duration('Continue')) {
+    else if (continuing) {
         originalUI.render(ctx, 'continue', { ...view, frame: C.pauseSnapshot || C.scene_cv });
-    } else if (transition.kind === 'loading-out' && elapsed < originalUI.duration('StartInfoFadeOut')) {
+    } else if (leavingLoading) {
         originalUI.render(ctx, 'loading', { ...view, elapsed: 3.5, fadeTime: elapsed });
     }
 };
@@ -3903,7 +3996,7 @@ const play = () => {
     }
     if (C.scene === 'pause') {
         transitionScene('game');
-        C.resumeAt = sceneNow() + originalUI.duration('Continue');
+        C.resumeAt = sceneNow() + resumeTime();
         return;
     }
     startMusic();
@@ -4018,6 +4111,7 @@ const init_player = async () => {
             C.block.imgs.touchHoverFlat = canvas;
         }],
         ["HUD 字体和图标", load_game_hud],
+        ["1.x 场景", () => legacyUI.load(path => load_img(R(path)), path => load_json(R(path)))],
         ["Unity original scenes", async () => { await originalUI.load(R); await originalUI.loadProfiles(R); await originalUI.loadAvatar(settings.playerAvatar); }],
         ["assets/shaders/ 着色器", load_shaders]
     ];
@@ -4098,7 +4192,8 @@ const init_player = async () => {
         const layout = game_hud_layout();
         const x = (e.clientX - rect.left) * cv.width / rect.width / layout.scale;
         const y = (e.clientY - rect.top) * cv.height / rect.height / layout.scale;
-        const action = originalUI.hit((e.clientX - rect.left) * cv.width / rect.width, (e.clientY - rect.top) * cv.height / rect.height);
+        const sceneUI = useLegacyUI() ? legacyUI : originalUI;
+        const action = sceneUI.hit(x * layout.scale, y * layout.scale);
         if (C.scene === 'result') {
             if (action === 'Retry') simulator.restart();
             else if (action === 'Back') { transitionScene('game'); open_library(); }
@@ -4308,7 +4403,7 @@ export const simulator = {
             C.postfx = chart.postfx || null;
             C.glitch_img = null;
             C.fx_eff = null;
-            game_background_cache = null;
+            game_background_cache = {};
             init_chart();
             chartScript = chart.scripts?.length ? createScriptHost(chart.scripts) : null;
             scriptPackCharts = chart.packCharts;
