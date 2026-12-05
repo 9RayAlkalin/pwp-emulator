@@ -2,28 +2,62 @@ import type { ChartEvent, ChartNote } from '../types';
 import { easingProgress } from './easing';
 import { eventIntegral } from './integral';
 
-const cursors = new WeakMap<ChartEvent[], number>();
+// Tracks are sorted before evaluation and immutable thereafter.
+interface EventIndex { cursor: number; misses: number; grid?: { begin: number; width: number; offsets: Uint32Array }; }
+const indexes = new WeakMap<ChartEvent[], EventIndex>();
 
 export function linear(t: number, start: number, end: number, from: number, to: number): number {
   return end === start ? to : from + (t - start) / (end - start) * (to - from);
 }
+
+// Build a bounded "ruler" only for large tracks with repeated nonlocal lookups.
+// Each bucket narrows the exact binary search, including crowded/duplicate ends.
+function makeRuler(events: ChartEvent[]): EventIndex['grid'] {
+  const last = events.length - 1, begin = events[0].endTime, span = events[last - 1].endTime - begin;
+  if (!Number.isFinite(span) || span <= 0) return;
+  const count = Math.min(1024, Math.ceil(events.length / 8));
+  const width = 2 ** Math.ceil(Math.log2(span / count));
+  if (!Number.isFinite(width) || width <= 0) return;
+  const offsets = new Uint32Array(count + 1);
+  let index = 0;
+  for (let i = 0; i < count; i++) {
+    const boundary = begin + i * width;
+    while (index < last && events[index].endTime <= boundary) index++;
+    offsets[i] = index;
+  }
+  offsets[count] = last;
+  return { begin, width, offsets };
+}
+
 export function find_event(time: number, events: ChartEvent[]): number {
-  if (!events.length) return -1;
-  let cursor = cursors.get(events) ?? 0;
-  cursor = Math.min(cursor, events.length - 1);
-  for (let steps = 0; steps < 8; steps++) {
+  const last = events.length - 1;
+  if (last <= 0) return last;
+  let state = indexes.get(events);
+  if (!state) { state = { cursor: 0, misses: 0 }; indexes.set(events, state); }
+  let cursor = Math.min(state.cursor, last);
+  for (let steps = 0; steps < 4; steps++) {
     if (cursor > 0 && events[cursor - 1].endTime > time) cursor--;
-    else if (cursor < events.length - 1 && events[cursor].endTime <= time) cursor++;
-    else { cursors.set(events, cursor); return cursor; }
+    else if (cursor < last && events[cursor].endTime <= time) cursor++;
+    else return state.cursor = cursor;
   }
-  let lo = 0, hi = events.length - 1, result = events.length - 1;
-  while (lo <= hi) {
+  let lo = 0, hi = last;
+  if (events.length >= 256 && ++state.misses === 16) state.grid = makeRuler(events);
+  const grid = state.grid;
+  if (grid) {
+    const bin = Math.floor((time - grid.begin) / grid.width);
+    if (bin >= 0 && bin + 1 < grid.offsets.length) {
+      const a = grid.offsets[bin], b = grid.offsets[bin + 1];
+      // Verify actual bounds: large epochs and near-edge FP rounding must not
+      // change which event owns a boundary.
+      if (a === 0 || events[a - 1].endTime <= time) lo = a;
+      if (b === last || events[b].endTime > time) hi = b;
+    }
+  }
+  while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (events[mid].endTime > time) { result = mid; hi = mid - 1; }
-    else lo = mid + 1;
+    if (events[mid].endTime > time) hi = mid; else lo = mid + 1;
   }
-  cursors.set(events, result);
-  return result;
+  return state.cursor = lo;
 }
 export function speedEventIntegral(event: ChartEvent, end: number): number {
   if (event.speedCurves) return event.speedCurves.reduce((sum, curve) => sum + eventIntegral(curve, event.startTime, end), 0);

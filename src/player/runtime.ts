@@ -45,8 +45,9 @@ import { RpenRenderer } from '../render/rpen';
 import { blockingNoiseAt, projectNoise, sampleNoise } from '../gameplay/noise';
 import { createScriptHost, type ScriptAction, type ScriptGrade, type ScriptHost, type ScriptNote, type ScriptState } from '../chart/script/lua';
 import { LineTextLayout } from '../render/text';
-import { GeometryPipeline } from '../render/geometry';
-import { NoteCommands, NoteLayer, replayNotes } from '../render/notelayer';
+import { noteNormalBounds, RenderNoteIndex, type NoteIndexState } from '../chart/geometry/noteindex';
+import { AutoplayNotes } from '../gameplay/autoplay';
+import { noteSpriteInBounds } from '../render/sprites';
 
 // Original rendering state includes optional uniforms for chart-specific effect passes.
 const C: any = {
@@ -2134,9 +2135,19 @@ const resize_to_window = () => {
 
 const game_chart_viewport = () => chartViewport(cv.width, cv.height, resolveChartAspect(C.chart.data?.aspectRatio, settings?.chartAspectRatio));
 const lineTextLayout = new LineTextLayout();
-const preparedLines = new Map<any, { state: number[]; floor: number }>();
-const geometryPipeline = new GeometryPipeline();
-const noteLayer = new NoteLayer();
+interface PreparedLine extends NoteIndexState {
+    state: number[];
+    axisX: number; axisY: number;
+    upX: number; upY: number;
+    downX: number; downY: number;
+    incline?: number;
+    projection?: [number, number, number, number];
+    scope: [number, number, number, number];
+}
+const preparedLines: PreparedLine[] = [];
+let renderLineState: (line: ChartLine, time: number, aspect: number) => number[];
+let renderNoteIndex: RenderNoteIndex;
+let autoplayNotes: AutoplayNotes;
 const geometryTime = (musicTime: number) => musicTime - C.chart.data.offset + settings.offset / 1000;
 
 /* ---------------- PWP 脚本状态 ---------------- */
@@ -2226,7 +2237,7 @@ const dispose_script = () => {
 
 /* mode: undefined=整帧（普通谱）| "bg"=只画曲绘（异象分层的背景画布）|
    "fg"=只画判定线/note/打击特效+方块 mask（透明底）。 */
-const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?: DebugMark[], outside?: ReturnType<typeof debugWorldBounds>) => {
+const render_scene = (sctx, t, mode?, preview = false, marks?: DebugMark[], outside?: ReturnType<typeof debugWorldBounds>) => {
     if (!preview) C.openingPreview = null;
     const [w, h] = [cv.width, cv.height];
     const adapted = hasChartViewport(C.chart.data), viewport = game_chart_viewport();
@@ -2266,19 +2277,41 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
         if (tint) sctx.fillRectEx(0, 0, w, h, `rgba(${tint.color.map(Math.round).join(',')}, ${tint.alpha})`);
     }
     if (mode === "bg") return;   // 背景画布到此为止；前景在另一张画布上画
-    // Prepare each line once for this frame. Hit feedback can query historical
-    // times, so this cache deliberately belongs to the render pass, not time alone.
-    const preparedFrame = geometryPipeline.frame(t, viewport.aspect);
-    for (const [index, line] of C.chart.data.judgeLineList.entries()) {
-        let prepared = preparedLines.get(line);
-        if (!prepared) { prepared = { state: [], floor: 0 }; preparedLines.set(line, prepared); }
-        if (preparedFrame) {
-            const offset = index * 5, values = preparedFrame.lines;
-            prepared.state[0] = values[offset];
-            prepared.state[1] = line.animation ? (viewport.left + values[offset + 1] * viewport.width) / w : values[offset + 1];
-            prepared.state[2] = values[offset + 2]; prepared.state[3] = values[offset + 3];
-            prepared.floor = values[offset + 4];
-        } else { prepared.state = line.get_state(t); prepared.floor = get_fp(line.sec2beat(t), line.speedEvents); }
+    const autoplay = automaticPlayback();
+    const format = C.chart.data.sourceFormat;
+    // Lua can enlarge notes at runtime; their authored bounds are not final.
+    const projection = !marks && !outside && !chartScript ? { spriteWidth: note_width } : undefined;
+    const lines = C.chart.data.judgeLineList as ChartLine[];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i], prepared = preparedLines[i];
+        const state = renderLineState(line, t, viewport.aspect);
+        prepared.state[0] = state[0];
+        prepared.state[1] = line.animation ? (viewport.left + state[1] * viewport.width) / w : state[1];
+        prepared.state[2] = state[2]; prepared.state[3] = prepared.alpha = state[3];
+        prepared.floor = get_fp(t * line.bpm / C.units.pgrbeat, line.speedEvents);
+        const up = (state[0] - 90) * Math.PI / 180, down = (state[0] + 90) * Math.PI / 180;
+        const angle = state[0] * Math.PI / 180;
+        prepared.axisX = Math.cos(angle); prepared.axisY = Math.sin(angle);
+        prepared.upX = Math.cos(up); prepared.upY = Math.sin(up);
+        prepared.downX = Math.cos(down); prepared.downY = Math.sin(down);
+        prepared.incline = undefined;
+        if (projection) {
+            const centerX = (noteBounds.left + noteBounds.right) / 2 - prepared.state[1] * w;
+            const centerY = h / 2 - prepared.state[2] * h;
+            if (Math.abs(centerX) < 1e8 && Math.abs(centerY) < 1e8) {
+                const halfWidth = (noteBounds.right - noteBounds.left) / 2;
+                const scope = prepared.projection = prepared.scope;
+                noteNormalBounds(scope, 0, centerX, centerY, halfWidth, h / 2, prepared.upX, prepared.upY);
+                noteNormalBounds(scope, 2, centerX, centerY, halfWidth, h / 2, prepared.downX, prepared.downY);
+            } else prepared.projection = undefined;
+        }
+    }
+    if (!preview && autoplay) {
+        const overlays = chartScript?.overlay.notes;
+        autoplayNotes.advance(t, note => (!note.master.animation || !(preparedLines[note.master.scriptIndex! - 1].alpha < 0)) &&
+            overlays?.get(note.scriptId ?? '')?.visible !== false, note => {
+            if (!note.isFake && !C.video_export_active && clock.running) play_sound(note_sound(note));
+        });
     }
     sctx.save();
     if (adapted && !outside) { sctx.beginPath(); sctx.rect(viewport.left, 0, viewport.width, h); sctx.clip(); }
@@ -2307,7 +2340,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
     for (const line of C.chart.renderLines) {
         const scriptLine = chartScript?.overlay.lines.get(scriptLineIndex.get(line) ?? -1);
         if (scriptLine?.visible === false) continue;
-        let [lineRotate, lineX, lineY, lineAlpha] = preparedLines.get(line)!.state;
+        let [lineRotate, lineX, lineY, lineAlpha] = preparedLines[line.scriptIndex - 1].state;
         if (scriptLine?.alpha !== undefined) lineAlpha *= scriptLine.alpha;
         if (lineAlpha <= 0) continue;
         const appearance = lineAppearance(line, t);
@@ -2333,7 +2366,7 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
             const angle = lineRotate * Math.PI / 180, father = line.animation?.father;
             marks.push({ id: 'L' + line.scriptIndex, point: [lineX, lineY], axis: [Math.cos(angle), Math.sin(angle)],
                 parent: father >= 0 ? 'L' + (father + 1) : undefined, fields: [
-                ['旋转', lineRotate.toFixed(2) + '°'], ['透明度', lineAlpha.toFixed(2)], ['累计位移', preparedLines.get(line)!.floor.toFixed(3)],
+                ['旋转', lineRotate.toFixed(2) + '°'], ['透明度', lineAlpha.toFixed(2)], ['累计位移', preparedLines[line.scriptIndex - 1].floor.toFixed(3)],
                 ...(event ? [['速度区间', line.beat2sec(event.startTime).toFixed(3) + ' – ' + line.beat2sec(event.endTime).toFixed(3) + ' s']] as [string, string][] : []),
             ] });
         }
@@ -2368,18 +2401,12 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
         }
         sctx.restore();
     }
-    // All judgement lines precede all notes, including notes from other lines.
-    const destination = sctx;
-    const batch = offscreen && !marks && noteLayer.supported() ? new NoteCommands() : undefined;
-    const sceneChart = C.chart, sceneGeneration = clockGeneration;
-    if (batch) {
-        sctx = batch.context;
-        sctx.save();
-        if (adapted) { sctx.beginPath(); sctx.rect(viewport.left, 0, viewport.width, h); sctx.clip(); }
-    }
-    for (const note of C.chart.renderNotes) {
+    // All judgement lines precede all notes. Query before any per-note geometry.
+    const renderNotes = C.chart.renderNotes;
+    for (const id of renderNoteIndex.query(t, h, preparedLines, autoplay, !!outside, projection)) {
+        const note = renderNotes[id];
         const line = note.master;
-        const prepared = preparedLines.get(line)!;
+        const prepared = preparedLines[line.scriptIndex - 1];
         let [lineRotate, lineX, lineY, lineAlpha] = prepared.state;
         if (line.animation && lineAlpha < 0) continue;
         lineX *= w; lineY *= h;
@@ -2387,201 +2414,189 @@ const render_scene = (sctx, t, mode?, preview = false, offscreen = false, marks?
         if (scriptNote?.visible === false) continue;
         const note_tint = scriptNote?.tint ?? note.tint;
         const linefp = prepared.floor;
-            if (!preview && automaticPlayback() && note.sect < t && !note.clicked) {
-                // 视频导出时不发声：导出比实时快，实时播放的打击音必然错位
-                // （导出的音轨只有音乐，见「视频导出」一节），clicked 标记照置。
-                if (!note.isFake && !C.video_export_active && clock.running) play_sound(note_sound(note));
-                note.clicked = true;
-            }
+        const result = autoplay && !note.is_hold ? undefined : judge.results.get(note);
+        if (!noteIsVisible(note, result, t, autoplay)) continue;
 
-            const result = judge.results.get(note);
-            if (!noteIsVisible(note, result, t, automaticPlayback())) {
+        // 可见性判定：游戏 NoteUpdateManager.Update 每帧对每个 note 的顺序是
+        //   ① if (note.realTime < nowTime) goto 判定分支;        ← ★先判，note 已到点就走判定
+        //   ② dist = note.floorPosition - linefp                  （★还没乘 note.speed）
+        //      if (dist < -max(note.floorPosition/6e6, 0.001)) 跳过;
+        // 也就是说 dist 那条**只在 note 还没到点时生效**。到点之后（hold 被点中、正在
+        // 拉伸/回收 hold 体）走的是判定分支，hold 体必须继续画 —— 别在这里把 hold 体剔掉。
+        // 「跳过」= 不定位、不画、不判定，note 对象永远停在创建时的 position=(1000,0,0)
+        // 那个停放位上（CreateNote 里四种 type 都这么初始化），所以等于不可见。
+        // 负流速（judgeLineSpeedEvent.value<0）时 linefp 往回走，dist 会在 note 自己到点
+        // **之前**就变负 ⇒ 原版不显示，我们原先只判 < -1e6 所以把它画出来了。
+        const dist = note.floorPosition - linefp;
+        if (line.animation) {
+            const tailDist = note.is_hold ? note.tailFloor - linefp : dist;
+            if (format === 'rpen') {
+                // RPEN cover hides the whole note by its authored floor
+                // (the tail for Holds). A stopped note stays fully visible.
+                if (line.animation.cover && note.speed !== 0 && tailDist + (note.yOffset ?? 0) < 0) continue;
+            } else if (line.animation.cover && note.sect >= t && dist * note.speed < -0.001 && tailDist * note.speed < -0.001) continue;
+        } else if (note.sect >= t && dist < -Math.max(note.floorPosition / 6000000, 0.001)) continue;
+
+        // Scroll distances are height units. The viewport width controls
+        // sprite size, but must not compress note spacing or Hold length.
+        let note_fp = dist * C.units.pgrh * (C.units.pgrbeat / line.bpm) * h;
+
+        if (!note.is_hold || line.animation) note_fp *= note.speed;
+        if (!note.is_hold && note_fp < -1e6) continue;
+        if (!outside && note_fp > h * 2 && !(note.is_hold && line.animation) && !line.animation?.controls?.y) continue;
+
+        const offsetPixels = (note.yOffset ?? 0) * note.speed * C.units.pgrh * h;
+        const activeHold = note.is_hold && t > note.sect && (!note.isFake || format === 'rpe' || format === 'rpen');
+        // Preserve the legacy prepared-geometry clock separately from Hold
+        // layout (its RPEN fake-head anchoring convention is different).
+        let geometry: ReturnType<typeof chartNoteGeometry> | undefined;
+        if (line.animation) {
+            const geometryActive = note.is_hold && t > note.time * C.units.pgrbeat / line.bpm && (!note.isFake || format === 'rpe');
+            const controlDistance = (geometryActive ? 0 : dist * C.units.pgrh * (C.units.pgrbeat / line.bpm) * 900) + (note.yOffset ?? 0) * 540;
+            const incline = !note.is_hold && line.animation.incline?.length
+                ? prepared.incline ??= get_event_val(t, line.animation.incline, 'start', 'end') : 0;
+            geometry = chartNoteGeometry(note, line.animation, t, controlDistance, note.is_above, incline);
+        }
+        const controlSize = geometry?.size ?? 1;
+
+        const draw_head = note.is_hold ? !activeHold : !note.clicked;
+        const note_head_img = C.note_head_imgs[note.type][note.morebets];
+        const base_note_width = note_width * controlSize * (note.morebets ? (
+            C.note_head_imgs[note.type][1].width
+            / C.note_head_imgs[note.type][0].width
+        ) : 1.0);
+        const this_note_width = base_note_width * (note.size ?? 1) * (scriptNote?.width ?? 1);
+        const this_note_head_height = base_note_width / note_head_img.width * note_head_img.height;
+        const l2n_rotate = lineRotate - (note.is_above ? 90 : -90);
+        const nx = note.is_above ? prepared.upX : prepared.downX, ny = note.is_above ? prepared.upY : prepared.downY;
+        const along = geometry ? geometry.x * viewport.textureScale : note.positionX * C.units.pgrw * objectWidth;
+        const note_atline_pos: Point = [lineX + along * prepared.axisX + offsetPixels * nx, lineY + along * prepared.axisY + offsetPixels * ny];
+        const distance = geometry ? geometry.y / 900 * h - offsetPixels : note_fp;
+        const note_head_pos: Point = [note_atline_pos[0] + distance * nx, note_atline_pos[1] + distance * ny];
+
+        const note_draw_rotate = lineRotate + (note.is_above ? 0 : 180);
+
+        const alpha = Math.max(0, Math.min(1, (note.alpha ?? 1) * (geometry?.alpha ?? 1))) *
+            (scriptNote?.alpha ?? 1) *
+            (note.is_hold ? result?.visualMissed ? gameplayMetrics.holdMissAlpha : 1 : lateNoteAlpha(note, t));
+        if (alpha === 0) continue;
+        const skew = geometry?.skew ?? 0;
+        if (!note.is_hold && (!draw_head || (!marks && !outside &&
+            !noteSpriteInBounds(noteBounds, note_head_pos, this_note_width, this_note_head_height, skew)))) continue;
+        const cover = format !== 'rpen' && line.animation?.cover && !note.is_hold;
+        if (cover) {
+            sctx.save();
+            const matrix = sctx.getTransform(), reach = Math.hypot(w, h) + Math.abs(lineX) + Math.abs(lineY);
+            sctx.translate(lineX, lineY); sctx.rotate(lineRotate * Math.PI / 180);
+            sctx.beginPath(); sctx.rect(-reach, note.is_above ? -reach : 0, reach * 2, reach); sctx.clip(); sctx.setTransform(matrix);
+        }
+        sctx.globalAlpha = Number.isFinite(alpha) ? alpha : 1;
+        const captureNote = marks && sctx.globalAlpha > 0 && this_note_width > 0 ? (point: Point, end?: Point) => {
+            const tail = end ?? point;
+            if (Math.max(point[0], tail[0]) < noteBounds.left || Math.min(point[0], tail[0]) > noteBounds.right ||
+                Math.max(point[1], tail[1]) < noteBounds.top || Math.min(point[1], tail[1]) > noteBounds.bottom) return;
+            marks.push({ id: 'N' + note.scriptId, point, end, hit: note_atline_pos, fields: [
+                ['离线距离', distance.toFixed(1) + ' px'],
+                ...(end ? [['绘制长度', Math.hypot(end[0] - point[0], end[1] - point[1]).toFixed(1) + ' px']] as [string, string][] : []),
+            ] });
+        } : undefined;
+        if (draw_head && !note.is_hold) {
+            captureNote?.(note_head_pos);
+            sctx.drawCenterRotateImage(
+                sprite_tints.get(note_head_img, note_tint), ...note_head_pos,
+                this_note_width, this_note_head_height,
+                note_draw_rotate, skew
+            );
+        }
+
+        if (note.is_hold) {
+            const note_body_img = C.hold_body_imgs[note.morebets];
+            const note_tail_img = C.hold_tail_imgs[note.morebets];
+            const note_tail_height = base_note_width / note_tail_img.width * note_tail_img.height;
+            if (format === 'rpe' || format === 'rpen') {
+                const endpoints = chartHoldSpan(note.floorPosition, note.tailFloor, linefp, activeHold);
+                const length = (endpoints[1] - endpoints[0]) * C.units.pgrh * h * note.speed;
+                const pieces = chartHoldLayout(length, this_note_head_height, note_tail_height, draw_head);
+                const origin = activeHold ? note_atline_pos : note_head_pos;
+                const drawPiece = (image, distance, height) => {
+                    if (!(height > 0)) return;
+                    const point = rotate_point(...origin, distance, l2n_rotate);
+                    if (!marks && !outside && !noteSpriteInBounds(noteBounds, point, this_note_width, height)) return;
+                    sctx.drawCenterRotateImage(sprite_tints.get(image, note_tint), ...point,
+                        this_note_width, height, note_draw_rotate, 0, pieces.direction);
+                };
+                drawPiece(note_body_img, pieces.bodyCenter, pieces.bodyHeight);
+                if (draw_head) drawPiece(note_head_img, 0, pieces.headHeight);
+                drawPiece(note_tail_img, pieces.tailCenter, pieces.tailHeight);
+                captureNote?.(origin, rotate_point(...origin, pieces.tailCenter, l2n_rotate));
                 continue;
             }
 
-            // 可见性判定：游戏 NoteUpdateManager.Update 每帧对每个 note 的顺序是
-            //   ① if (note.realTime < nowTime) goto 判定分支;        ← ★先判，note 已到点就走判定
-            //   ② dist = note.floorPosition - linefp                  （★还没乘 note.speed）
-            //      if (dist < -max(note.floorPosition/6e6, 0.001)) 跳过;
-            // 也就是说 dist 那条**只在 note 还没到点时生效**。到点之后（hold 被点中、正在
-            // 拉伸/回收 hold 体）走的是判定分支，hold 体必须继续画 —— 别在这里把 hold 体剔掉。
-            // 「跳过」= 不定位、不画、不判定，note 对象永远停在创建时的 position=(1000,0,0)
-            // 那个停放位上（CreateNote 里四种 type 都这么初始化），所以等于不可见。
-            // 负流速（judgeLineSpeedEvent.value<0）时 linefp 往回走，dist 会在 note 自己到点
-            // **之前**就变负 ⇒ 原版不显示，我们原先只判 < -1e6 所以把它画出来了。
-            const dist = note.floorPosition - linefp;
-            if (line.animation) {
-                const tailDist = note.is_hold ? note.tailFloor - linefp : dist;
-                if (C.chart.data.sourceFormat === 'rpen') {
-                    // RPEN cover hides the whole note by its authored floor
-                    // (the tail for Holds). A stopped note stays fully visible.
-                    if (line.animation.cover && note.speed !== 0 && tailDist + (note.yOffset ?? 0) < 0) continue;
-                } else if (line.animation.cover && note.sect >= t && dist * note.speed < -0.001 && tailDist * note.speed < -0.001) continue;
-            } else if (note.sect >= t && dist < -Math.max(note.floorPosition / 6000000, 0.001)) continue;
+            /* hold 体收缩量按【剩余时间】线性，不按 dist —— 原版 HoldControl::NoteMove
+               （@0x1D83314，2026-10-06 反编译）holding 分支直接写 SpriteRenderer 局部缩放：
+                 y = note.speed × ((realTime + holdTime − nowTime) / 3.8 × 0.2) × LevelInformation.Speed
+               即「长度 ∝ 距 hold 结束的剩余秒数」，全程不读 floorPosition；
+               approach 分支（nowTime ≤ realTime）同式代入 remain=holdTime ⇒ 常量，点击瞬间严格连续。
+               旧实现用 min(0, note_fp) 按线的 floorPosition 消费：常规段（line 值 speed==note.speed）
+               两种算法等价看不出差别，但 999 冲刺（1 个128分音 value=999）会让 linefp 在 8ms 内
+               跳过整段 fp-span ⇒ 点击后 body 秒塌 = 「部分长条打击后就消失」
+               （Message SP t≈22.9/24.3/25.1 三处，各叠两条 note）；负流速段则反过来只缩不完。
+               修法：clicked 起用 (t−sect)/secht 线性收缩，未点击保持全长。 */
+            const attached = activeHold;
+            const span = line.animation ? chartHoldSpan(note.floorPosition, note.tailFloor, linefp, attached) : undefined;
+            const hold_full = line.animation
+                ? (span![1] - span![0]) * C.units.pgrh * h * note.speed
+                : note.hold_length * h;
+            const hold_shrink = attached && !line.animation
+                ? hold_full * Math.min(1, Math.max(0, (t - note.sect) / Math.max(note.secht, 1e-6)))
+                : 0;
+            const holdDirection = line.animation && hold_full < 0 ? -1 : 1;
+            const holdAngle = l2n_rotate + (holdDirection < 0 ? 180 : 0);
+            const note_body_height = Math.max(
+                holdDirection * hold_full
+                - hold_shrink
+                + (attached ? this_note_head_height / 2 : 0)
+                - note_tail_height / 2
+                , 0
+            );
 
-            // Scroll distances are height units. The viewport width controls
-            // sprite size, but must not compress note spacing or Hold length.
-            let note_fp = dist * C.units.pgrh * (C.units.pgrbeat / line.bpm) * h;
+            const note_body_pos = rotate_point(
+                ...(!attached ? note_head_pos : note_atline_pos),
+                (!attached ? this_note_head_height / 2 : 0) + note_body_height / 2,
+                holdAngle);
 
-            if (!note.is_hold || line.animation) note_fp *= note.speed;
-            if (!note.is_hold && note_fp < -1e6) continue;
-            if (!outside && note_fp > h * 2 && !(note.is_hold && line.animation) && !line.animation?.controls?.y) continue;
+            if (note_body_height > 0 && (marks || outside || noteSpriteInBounds(noteBounds, note_body_pos, this_note_width, note_body_height))) sctx.drawCenterRotateImage(
+                sprite_tints.get(note_body_img, note_tint), ...note_body_pos,
+                this_note_width, note_body_height,
+                note_draw_rotate
+            );
 
-            const offsetPixels = (note.yOffset ?? 0) * note.speed * C.units.pgrh * h;
-            const activeHold = note.is_hold && t > note.sect && (!note.isFake || ['rpe', 'rpen'].includes(C.chart.data.sourceFormat));
-            const controlDistance = (activeHold ? 0 : dist * C.units.pgrh * (C.units.pgrbeat / line.bpm) * 900) + (note.yOffset ?? 0) * 540;
-            const geometryOffset = note.renderIndex * 5;
-            const geometry = line.animation ? preparedFrame ? {
-                x: preparedFrame.notes[geometryOffset], y: preparedFrame.notes[geometryOffset + 1],
-                size: preparedFrame.notes[geometryOffset + 2], alpha: preparedFrame.notes[geometryOffset + 3], skew: preparedFrame.notes[geometryOffset + 4]
-            } : chartNoteGeometry(note, line.animation, t, controlDistance, note.is_above) : undefined;
-            const controlSize = geometry?.size ?? 1;
+            // Native Hold adds body renderer first, then head, then tail.
+            if (draw_head && (marks || outside || noteSpriteInBounds(noteBounds, note_head_pos, this_note_width, this_note_head_height))) sctx.drawCenterRotateImage(sprite_tints.get(note_head_img, note_tint), ...note_head_pos,
+                this_note_width, this_note_head_height, note_draw_rotate);
 
-            const draw_head = note.is_hold ? !activeHold : !note.clicked;
-            const note_head_img = C.note_head_imgs[note.type][note.morebets];
-            const base_note_width = note_width * controlSize * (note.morebets ? (
-                C.note_head_imgs[note.type][1].width
-                / C.note_head_imgs[note.type][0].width
-            ) : 1.0);
-            const this_note_width = base_note_width * (note.size ?? 1) * (scriptNote?.width ?? 1);
-            const this_note_head_height = base_note_width / note_head_img.width * note_head_img.height;
-            const l2n_rotate = lineRotate - (note.is_above ? 90 : -90);
-            const note_atline_pos = rotate_point(...rotate_point(lineX, lineY,
-                geometry ? geometry.x * viewport.textureScale : note.positionX * C.units.pgrw * objectWidth, lineRotate),
-                (note.yOffset ?? 0) * note.speed * C.units.pgrh * h, l2n_rotate);
-            const note_head_pos = geometry ? rotate_point(...note_atline_pos, geometry.y / 900 * h - offsetPixels, l2n_rotate)
-                : rotate_point(...note_atline_pos, note_fp, l2n_rotate);
+            const note_tail_pos = rotate_point(
+                ...note_body_pos,
+                note_body_height / 2 + note_tail_height / 2,
+                holdAngle
+            );
 
-            const note_draw_rotate = lineRotate + (note.is_above ? 0 : 180);
-
-            sctx.save();
-            if (C.chart.data.sourceFormat !== 'rpen' && line.animation?.cover && !note.is_hold) {
-                const matrix = sctx.getTransform(), reach = Math.hypot(w, h) + Math.abs(lineX) + Math.abs(lineY);
-                sctx.translate(lineX, lineY); sctx.rotate(lineRotate * Math.PI / 180);
-                sctx.beginPath(); sctx.rect(-reach, note.is_above ? -reach : 0, reach * 2, reach); sctx.clip(); sctx.setTransform(matrix);
-            }
-            sctx.globalAlpha = Math.max(0, Math.min(1, (note.alpha ?? 1) * (geometry?.alpha ?? 1))) *
-                (scriptNote?.alpha ?? 1) *
-                (note.is_hold ? result?.visualMissed ? gameplayMetrics.holdMissAlpha : 1 : lateNoteAlpha(note, t));
-            const captureNote = marks && sctx.globalAlpha > 0 && this_note_width > 0 ? (point: Point, end?: Point) => {
-                const tail = end ?? point;
-                if (Math.max(point[0], tail[0]) < noteBounds.left || Math.min(point[0], tail[0]) > noteBounds.right ||
-                    Math.max(point[1], tail[1]) < noteBounds.top || Math.min(point[1], tail[1]) > noteBounds.bottom) return;
-                marks.push({ id: 'N' + note.scriptId, point, end, hit: note_atline_pos, fields: [
-                    ['离线距离', (geometry ? geometry.y / 900 * h - offsetPixels : note_fp).toFixed(1) + ' px'],
-                    ...(end ? [['绘制长度', Math.hypot(end[0] - point[0], end[1] - point[1]).toFixed(1) + ' px']] as [string, string][] : []),
-                ] });
-            } : undefined;
-            if (draw_head && !note.is_hold) {
-                captureNote?.(note_head_pos);
-                sctx.drawCenterRotateImage(
-                    sprite_tints.get(note_head_img, note_tint), ...note_head_pos,
-                    this_note_width, this_note_head_height,
-                    note_draw_rotate, geometry?.skew ?? 0
-                );
-            }
-
-            if (note.is_hold) {
-                const note_body_img = C.hold_body_imgs[note.morebets];
-                const note_tail_img = C.hold_tail_imgs[note.morebets];
-                const note_tail_height = base_note_width / note_tail_img.width * note_tail_img.height;
-                if (['rpe', 'rpen'].includes(C.chart.data.sourceFormat)) {
-                    const endpoints = chartHoldSpan(note.floorPosition, note.tailFloor, linefp, activeHold);
-                    const length = (endpoints[1] - endpoints[0]) * C.units.pgrh * h * note.speed;
-                    const pieces = chartHoldLayout(length, this_note_head_height, note_tail_height, draw_head);
-                    const origin = activeHold ? note_atline_pos : note_head_pos;
-                    const drawPiece = (image, distance, height) => {
-                        if (!(height > 0)) return;
-                        sctx.drawCenterRotateImage(sprite_tints.get(image, note_tint), ...rotate_point(...origin, distance, l2n_rotate),
-                            this_note_width, height, note_draw_rotate, 0, pieces.direction);
-                    };
-                    drawPiece(note_body_img, pieces.bodyCenter, pieces.bodyHeight);
-                    if (draw_head) drawPiece(note_head_img, 0, pieces.headHeight);
-                    drawPiece(note_tail_img, pieces.tailCenter, pieces.tailHeight);
-                    captureNote?.(origin, rotate_point(...origin, pieces.tailCenter, l2n_rotate));
-                    sctx.restore();
-                    continue;
-                }
-
-                /* hold 体收缩量按【剩余时间】线性，不按 dist —— 原版 HoldControl::NoteMove
-                   （@0x1D83314，2026-10-06 反编译）holding 分支直接写 SpriteRenderer 局部缩放：
-                     y = note.speed × ((realTime + holdTime − nowTime) / 3.8 × 0.2) × LevelInformation.Speed
-                   即「长度 ∝ 距 hold 结束的剩余秒数」，全程不读 floorPosition；
-                   approach 分支（nowTime ≤ realTime）同式代入 remain=holdTime ⇒ 常量，点击瞬间严格连续。
-                   旧实现用 min(0, note_fp) 按线的 floorPosition 消费：常规段（line 值 speed==note.speed）
-                   两种算法等价看不出差别，但 999 冲刺（1 个128分音 value=999）会让 linefp 在 8ms 内
-                   跳过整段 fp-span ⇒ 点击后 body 秒塌 = 「部分长条打击后就消失」
-                   （Message SP t≈22.9/24.3/25.1 三处，各叠两条 note）；负流速段则反过来只缩不完。
-                   修法：clicked 起用 (t−sect)/secht 线性收缩，未点击保持全长。 */
-                const attached = activeHold;
-                const span = line.animation ? chartHoldSpan(note.floorPosition, note.tailFloor, linefp, attached) : undefined;
-                const hold_full = line.animation
-                    ? (span![1] - span![0]) * C.units.pgrh * h * note.speed
-                    : note.hold_length * h;
-                const hold_shrink = attached && !line.animation
-                    ? hold_full * Math.min(1, Math.max(0, (t - note.sect) / Math.max(note.secht, 1e-6)))
-                    : 0;
-                const holdDirection = line.animation && hold_full < 0 ? -1 : 1;
-                const holdAngle = l2n_rotate + (holdDirection < 0 ? 180 : 0);
-                const note_body_height = Math.max(
-                    holdDirection * hold_full
-                    - hold_shrink
-                    + (attached ? this_note_head_height / 2 : 0)
-                    - note_tail_height / 2
-                    , 0
-                );
-
-                const note_body_pos = rotate_point(
-                    ...(!attached ? note_head_pos : note_atline_pos),
-                    (!attached ? this_note_head_height / 2 : 0) + note_body_height / 2,
-                    holdAngle);
-
-                sctx.drawCenterRotateImage(
-                    sprite_tints.get(note_body_img, note_tint), ...note_body_pos,
-                    this_note_width, note_body_height,
-                    note_draw_rotate
-                );
-
-                // Native Hold adds body renderer first, then head, then tail.
-                if (draw_head) sctx.drawCenterRotateImage(sprite_tints.get(note_head_img, note_tint), ...note_head_pos,
-                    this_note_width, this_note_head_height, note_draw_rotate);
-
-                const note_tail_pos = rotate_point(
-                    ...note_body_pos,
-                    note_body_height / 2 + note_tail_height / 2,
-                    holdAngle
-                );
-
-                captureNote?.(attached ? note_atline_pos : note_head_pos, note_tail_pos);
-                sctx.drawCenterRotateImage(
-                    sprite_tints.get(note_tail_img, note_tint), ...note_tail_pos,
-                    this_note_width, note_tail_height,
-                    note_draw_rotate
-                );
-            }
-            sctx.restore();
+            captureNote?.(attached ? note_atline_pos : note_head_pos, note_tail_pos);
+            if (marks || outside || noteSpriteInBounds(noteBounds, note_tail_pos, this_note_width, note_tail_height)) sctx.drawCenterRotateImage(
+                sprite_tints.get(note_tail_img, note_tint), ...note_tail_pos,
+                this_note_width, note_tail_height,
+                note_draw_rotate
+            );
+        }
+        if (cover) sctx.restore();
     }
+    sctx.globalAlpha = 1;
 
-    const finish = () => {
-        const effects = automaticPlayback()
-            ? activeHitEffects(C.chart.data.click_effect_collection, t, settings.speed)
-            : judge.hitEffects;
-        if (!preview && !C.chart.data.rpen) hit_effects.draw(destination, effects, t, w, h, settings.noteScale, settings.speed);
-        destination.restore();
-    };
-    if (!batch) { finish(); return; }
+    if (!preview && !C.chart.data.rpen) {
+        const effects = autoplay ? activeHitEffects(C.chart.data.click_effect_collection, t, settings.speed) : judge.hitEffects;
+        hit_effects.draw(sctx, effects, t, w, h, settings.noteScale, settings.speed);
+    }
     sctx.restore();
-    return noteLayer.draw(batch, w, h).then(image => {
-        try {
-            if (sceneChart !== C.chart || sceneGeneration !== clockGeneration || w !== cv.width || h !== cv.height) {
-                destination.restore();
-                throw new Error('音符绘制期间帧状态已改变，跳过旧帧');
-            }
-            if (image) { destination.globalAlpha = 1; destination.drawImage(image, 0, 0); }
-            else replayNotes(destination, batch.commands, batch.images);
-            finish();
-        } finally { image?.close(); }
-    });
 };
 
 const render_chart_hits = (context: CanvasRenderingContext2D, time: number) => {
@@ -2591,7 +2606,7 @@ const render_chart_hits = (context: CanvasRenderingContext2D, time: number) => {
 };
 
 const framePasses: FramePasses = {
-    drawScene: (context, time, layer) => render_scene(context, time, layer, false, true),
+    drawScene: (context, time, layer) => render_scene(context, time, layer),
     beforeHud: (context, time) => {
         if (!C.chart.data.rpen) return;
         const viewport = game_chart_viewport();
@@ -2665,7 +2680,7 @@ const render_frame_at = async (t_raw: number, marks?: DebugMark[]) => {
     const stage = marks ? debugScene! : cv, hud = marks ? debugHud! : stage;
     await renderGameplayFrame({ output: stage, foreground: direct ? stage : C.scene_cv, background: C.bg_cv }, t, t_raw, split, marks ? {
         ...framePasses,
-        drawScene: (context, time, layer) => render_scene(context, time, layer, false, true, marks),
+        drawScene: (context, time, layer) => render_scene(context, time, layer, false, marks),
         drawHud: () => {},
     } : framePasses);
     const output = hud.getContext('2d')!;
@@ -2760,6 +2775,7 @@ function position_debug(time: number, reset: boolean) {
         const chartTime = geometryTime(time);
         reset_judge(chartTime);
         for (const note of C.chart.renderNotes) note.clicked = note.sect < chartTime;
+        autoplayNotes.reset(chartTime);
     }
     update_progress(time);
 }
@@ -2799,9 +2815,7 @@ async function render_debug_frame() {
         position_debug(duration, false);
     }
     const generation = clockGeneration, chart = C.chart.data, musicTime = get_time();
-    const chartTime = geometryTime(musicTime), { width, height } = cv, aspect = game_chart_viewport().aspect;
-    await geometryPipeline.exact(chartTime, aspect, clock.running);
-    if (!debugPlayback || generation !== clockGeneration || lib_loading || C.chart.data !== chart || width !== cv.width || height !== cv.height) return;
+    const chartTime = geometryTime(musicTime), { width, height } = cv;
     debugScene ??= document.createElement('canvas');
     debugHud ??= document.createElement('canvas');
     for (const layer of [debugScene, debugHud]) {
@@ -2862,16 +2876,6 @@ const render = async () => {
             } else if (C.scene === 'game-opening' || C.scene === 'game-over') {
                 drawGameplayTransition(cv.getContext('2d')!, sceneNow() - C.sceneTransition.start, C.scene === 'game-over', C.entrance?.musicTime ?? t_raw);
             } else if (C.chart.data) {
-                const chart = C.chart.data, scene = C.scene, width = cv.width, height = cv.height, generation = clockGeneration;
-                const running = clock.running, speed = settings.speed;
-                const chartTime = geometryTime(t_raw), aspect = game_chart_viewport().aspect;
-                await geometryPipeline.exact(chartTime, aspect, true);
-                // Input, chart loads, resize and export may run while a worker is
-                // preparing. Never submit the captured frame after such a change.
-                if (C.video_export_active || exportQueueActive || chart !== C.chart.data || scene !== C.scene ||
-                    generation !== clockGeneration || running !== clock.running || speed !== settings.speed || aspect !== game_chart_viewport().aspect ||
-                    width !== cv.width || height !== cv.height || chartTime !== geometryTime(t_raw) ||
-                    Math.abs(get_time() - t_raw) > .1) return;
                 await render_frame_at(t_raw);
                 update_progress(t_raw);
                 drawSceneOverlay(cv.getContext('2d')!);
@@ -2928,6 +2932,7 @@ const preclick_notes = t0 => {
     for (const line of C.chart.data.judgeLineList) {
         for (const note of line.notes) note.clicked = note.sect < t;
     }
+    autoplayNotes.reset(t);
 };
 
 const export_filename = (w, h, fps, extension: string) => {
@@ -2944,10 +2949,7 @@ const export_filename = (w, h, fps, extension: string) => {
 
 const render_export_frame = async (plan: ExportTimeline, time: number, view: Partial<SceneView>) => {
     const frame = exportFrame(plan, time), ctx = cv.getContext('2d')!;
-    if (frame.scene === 'game') {
-        await geometryPipeline.exact(geometryTime(frame.musicTime), game_chart_viewport().aspect);
-        await render_frame_at(frame.musicTime);
-    }
+    if (frame.scene === 'game') await render_frame_at(frame.musicTime);
     else if (frame.scene === 'game-opening' || frame.scene === 'game-over') {
         if (frame.scene === 'game-over') update_game_score(frame.musicTime - C.chart.data.offset + settings.offset / 1000);
         else update_game_score(-Infinity);
@@ -2990,8 +2992,8 @@ const export_video = async (opt: ExportOptions = {}, controller = new AbortContr
     const scriptBefore = chartScript, scriptTimeBefore = scriptLastTime, volumeBefore = m?.volume;
     let exportScript: ScriptHost | undefined;
     const frozenBefore = C.fx_eff?._frozen;
-    const clickedBeforeExport = new Map<RuntimeNote, boolean>(C.chart.data.judgeLineList
-        .flatMap(line => line.notes).map(note => [note, note.clicked]));
+    const autoplayBeforeExport = autoplayNotes;
+    const clickedBeforeExport = (C.chart.renderNotes as RuntimeNote[]).map(note => note.clicked);
 
     C.video_export_active = true;
     video_export.done = 0; video_export.total = total;
@@ -3010,6 +3012,7 @@ const export_video = async (opt: ExportOptions = {}, controller = new AbortContr
             stats: { perfect: scoring.perfect, good: 0, bad: 0, miss: 0, score: scoring.score, combo: scoring.combo,
                 maxCombo: scoring.max_combo, accuracy: 100, total: scoring.total },
         };
+        autoplayNotes = new AutoplayNotes(C.chart.renderNotes);
         preclick_notes(start);
         /* 异象冻帧闩锁（glitchDog 的 freezeTime）：从冻结点之后开渲时预置成「已冻结」，
            否则「冻帧当帧」的亮度/对比度 snap 会错跑到片段第一帧。 */
@@ -3072,7 +3075,8 @@ const export_video = async (opt: ExportOptions = {}, controller = new AbortContr
         clock_seek(prev_pos);
         Object.assign(C.chart.scoring, scoringBefore); Object.assign(C.game_hud, hudBefore);
         if (C.fx_eff) C.fx_eff._frozen = frozenBefore;
-        for (const [note, clicked] of clickedBeforeExport) note.clicked = clicked;
+        autoplayNotes = autoplayBeforeExport;
+        for (let i = 0; i < clickedBeforeExport.length; i++) C.chart.renderNotes[i].clicked = clickedBeforeExport[i];
         update_progress(prev_pos);
         // 立刻按窗口尺寸重画一帧（后台标签页 rAF 可能被挂起，不能等它）
         cv.getContext('2d')!.drawImage(previousCanvas, 0, 0, cv.width, cv.height);
@@ -3382,12 +3386,15 @@ const rebuild_click_effects = () => {
 const init_chart = () => {
     const data = C.chart.data;
     lineTextLayout.clear();
-    noteLayer.reset();
-    preparedLines.clear();
-    const lineState = createLineStateResolver(data.judgeLineList, () => game_chart_viewport().aspect);
+    preparedLines.length = 0;
+    let aspect = 16 / 9;
+    const state = createLineStateResolver(data.judgeLineList, () => aspect);
+    const resolve = (line: ChartLine, time: number, frameAspect: number) => { aspect = frameAspect; return state(line, time); };
+    renderLineState = resolve;
 
     for (const [lineIndex, line] of data.judgeLineList.entries()) {
         line.scriptIndex = lineIndex + 1;
+        preparedLines.push({ state: [0, 0, 0, 0], floor: 0, alpha: 0, axisX: 1, axisY: 0, upX: 0, upY: -1, downX: 0, downY: 1, scope: [0, 0, 0, 0] });
         line.speedEvents.sort((a, b) => a.startTime - b.startTime);
         line.judgeLineRotateEvents.sort((a, b) => a.startTime - b.startTime);
         line.judgeLineMoveEvents.sort((a, b) => a.startTime - b.startTime);
@@ -3396,9 +3403,9 @@ const init_chart = () => {
         line.sec2beat = function (t) { return t / (C.units.pgrbeat / this.bpm); };
         line.beat2sec = function (t) { return t * (C.units.pgrbeat / this.bpm); };
         line.get_state = function (t) {
-            const state = lineState(this, t);
-            if (!this.animation) return state;
+            if (!this.animation) return resolve(this, t, 16 / 9);
             const viewport = game_chart_viewport();
+            const state = resolve(this, t, viewport.aspect);
             return [state[0], (viewport.left + state[1] * viewport.width) / cv.width, state[2], state[3]];
         };
         if (line.animation) line.get_viewport = game_chart_viewport;
@@ -3432,21 +3439,13 @@ const init_chart = () => {
     init_game_score();
     C.chart.renderLines = orderedLines(data.judgeLineList);
     C.chart.renderNotes = orderedNotes(data.judgeLineList.flatMap(line => line.notes));
-    const lineIds = new Map(data.judgeLineList.map((line, index) => [line, index]));
-    // Explicit DTOs exclude runtime functions and note.master cycles before the
-    // one-time structured clone into the worker.
-    const lines = data.judgeLineList.map(line => ({ bpm: line.bpm, notesAbove: [], notesBelow: [],
-        speedEvents: line.speedEvents, judgeLineMoveEvents: line.judgeLineMoveEvents,
-        judgeLineRotateEvents: line.judgeLineRotateEvents, judgeLineDisappearEvents: line.judgeLineDisappearEvents,
-        animation: line.animation }));
-    const notes = C.chart.renderNotes.map((note, index) => {
-        note.renderIndex = index;
-        return { line: lineIds.get(note.master) as number, above: note.is_above, note: {
-            type: note.type, time: note.time, holdTime: note.holdTime, positionX: note.positionX,
-            speed: note.speed, floorPosition: note.floorPosition, isFake: note.isFake, yOffset: note.yOffset
-        } };
+    const renderNotes = C.chart.renderNotes as (RuntimeNote & { morebets: number })[];
+    renderNoteIndex = new RenderNoteIndex(renderNotes, data.judgeLineList, i => renderNotes[i].master.scriptIndex! - 1, i => {
+        const note = renderNotes[i], [normal, highlight] = C.note_head_imgs[note.type];
+        const image = note.morebets ? highlight : normal;
+        return normal?.width > 0 && image?.width > 0 ? (Math.abs(note.size ?? 1) * image.width + image.height) / (2 * normal.width) : Infinity;
     });
-    geometryPipeline.load({ sourceFormat: data.sourceFormat, lines, notes });
+    autoplayNotes = new AutoplayNotes(renderNotes);
     rebuild_click_effects();
 
     // 方块
@@ -4326,6 +4325,7 @@ function reset_judge(time = -Infinity, notifyScript = true) {
     scriptContacts.clear(); scriptNextChart = undefined; scriptFinish = false;
     const notes: RuntimeNote[] = C.chart.data.judgeLineList.flatMap(line => line.notes);
     judge.reset(notes, time);
+    autoplayNotes.reset();
     judgementSeconds = 0;
     C.line_status = { ...judge.stats };
     judgeFrameTime = performance.now();
@@ -4530,7 +4530,7 @@ export const simulator = {
             if (C.block_enabled) {
                 for (const block of C.chart.blocks) draw_block_flat(ctx, block, frame.chartTime, width, height, block.isSubtract);
             }
-            render_scene(ctx, frame.chartTime, 'fg', true, false, outside, bounds);
+            render_scene(ctx, frame.chartTime, 'fg', true, outside, bounds);
             ctx.restore();
         }
         ctx.drawImage(debugHud, 0, 0);

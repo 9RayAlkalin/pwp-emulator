@@ -111,3 +111,28 @@ describe('blocked fingers', () => {
     judge.clearInput(); expect(judge.blockedTouches).toHaveLength(0);
   });
 });
+
+it('retains chronological callbacks with old Hold feedback interleaved among new notes', () => {
+  const judge = new Judge(), hold = note(3, 1), early = note(1, .85), next = note(1, 1.69);
+  const results: string[] = [];
+  judge.onResult = (n, grade) => results.push(`${n.sect}:${grade}`);
+  judge.reset([early, next, hold]);
+  input(judge, 1);
+  judge.update(1.45);
+  expect(judge.hitEffects.some(effect => effect.note === hold && effect.time === 1.45)).toBe(true);
+  judge.update(1.9);
+  expect(results).toEqual(['1:perfect', '0.85:miss', '1:perfect', '1.69:miss']);
+  judge.update(4); judge.update(1.1);
+  expect(results).toHaveLength(4);
+});
+
+it('uses original tap boundaries and gives equal-distance ties to the earlier input ordinal', () => {
+  const judge = new Judge(), first = note(1, 1.25), second = note(1, 1.25);
+  judge.reset([first, second]);
+  input(judge, first.sect - .22);
+  expect(judge.results.get(first)?.grade).toBe('bad');
+  expect(judge.results.has(second)).toBe(false);
+  input(judge, second.sect + .18);
+  expect(judge.results.get(second)?.grade).not.toBe('perfect');
+  expect(second.clicked).toBe(false);
+});

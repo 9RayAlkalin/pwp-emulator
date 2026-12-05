@@ -15,6 +15,9 @@ CanvasRenderingContext2D.prototype.fillRectEx = function (x, y, width, height, c
   this.save(); this.fillStyle = color; this.fillRect(x, y, width, height); this.restore();
 };
 CanvasRenderingContext2D.prototype.drawCenterRotateImage = function (image, x, y, width, height, degrees, skew = 0, flipY = 1) {
+  if (degrees === 0 && !skew && flipY === 1 && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)) {
+    this.drawImage(image, x - width / 2, y - height / 2, width, height); return;
+  }
   this.save(); this.translate(x, y); this.rotate(degrees * Math.PI / 180);
   if (flipY !== 1) this.scale(1, flipY);
   if (skew) this.transform(1, 0, Math.tan(skew * Math.PI / 180), 1, 0, 0);

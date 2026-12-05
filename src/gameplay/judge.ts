@@ -31,6 +31,9 @@ export class Judge {
   private contacts = new Map<string, Contact>();
   private effects: (HitEffect & { startedAt: number })[] = [];
   private bad: BadEffect[] = [];
+  // Linked indices preserve chronological/tie order while unlinking finished notes.
+  private nextNote = new Int32Array();
+  private firstNote = 0;
   private holdTimers = new Map<RuntimeNote, number>();
   private armed = new Set<RuntimeNote>();
   private lastFrameTime: number | undefined;
@@ -50,10 +53,14 @@ export class Judge {
     this.lastFrameTime = undefined;
     this.stats = this.empty();
     this.stats.total = this.notes.length;
+    this.nextNote = new Int32Array(this.notes.length);
+    this.firstNote = 0;
     // Seeking is practice: skipped notes receive no points and cannot be hit again.
-    for (const note of this.notes) {
+    for (let i = 0; i < this.notes.length; i++) {
+      const note = this.notes[i];
+      this.nextNote[i] = i + 1;
       note.clicked = false;
-      if (note.sect < time) { this.results.set(note, { grade: 'miss', time }); this.stats.miss++; }
+      if (note.sect < time) { this.results.set(note, { grade: 'miss', time }); this.stats.miss++; this.firstNote = i + 1; }
     }
     this.recalculate();
   }
@@ -84,11 +91,22 @@ export class Judge {
     const contact = { x, y, keyboard, blocked, moved, movedAt: moved ? time : -Infinity };
     this.contacts.set(id, contact);
     if (kind === 'tap' && !blocked) {
-      const candidates = this.notes.filter(note => !this.results.has(note) && (note.type === 1 || note.type === 3) &&
-        time >= note.sect - windows.bad && time < note.sect + windows.good && this.near(note, contact, time) &&
-        (note.type === 1 || Math.abs(note.sect - time) < windows.good));
-      candidates.sort((a, b) => Math.abs(a.sect - time) - Math.abs(b.sect - time));
-      if (candidates[0]) this.hit(candidates[0], time, timingGrade(time - candidates[0].sect));
+      let lo = 0, hi = this.notes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (time >= this.notes[mid].sect + windows.good) lo = mid + 1;
+        else hi = mid;
+      }
+      let best: RuntimeNote | undefined, distance = Infinity;
+      for (let i = lo; i < this.notes.length; i++) {
+        const note = this.notes[i];
+        if (time < note.sect - windows.bad) break;
+        if (this.results.has(note) || (note.type !== 1 && note.type !== 3)) continue;
+        const delta = Math.abs(note.sect - time);
+        if (delta >= distance || (note.is_hold && delta >= windows.good) || !this.near(note, contact, time)) continue;
+        best = note; distance = delta;
+      }
+      if (best) this.hit(best, time, timingGrade(time - best.sect));
     }
     // Pointer events can arrive many times per rendered frame. They must not
     // consume Hold safe frames or advance Time.deltaTime feedback counters.
@@ -100,19 +118,29 @@ export class Judge {
     const delta = advances ? Math.max(0, deltaSeconds ?? (this.lastFrameTime === undefined ? 0 : time - this.lastFrameTime)) : 0;
     if (advances) this.lastFrameTime = time;
     const visualTime = this.now?.() ?? time;
-    for (const effect of [...this.effects, ...this.bad]) effect.elapsed = Math.max(0, visualTime - effect.startedAt);
+    for (const effect of this.effects) effect.elapsed = Math.max(0, visualTime - effect.startedAt);
+    for (const effect of this.bad) effect.elapsed = Math.max(0, visualTime - effect.startedAt);
     // Recheck stationary contacts too: an animated block can move onto a held finger.
     for (const contact of this.contacts.values()) {
       if (!contact.keyboard && !contact.blocked && this.isBlocked(contact.x, contact.y, time, width, height)) contact.blocked = true;
     }
-    for (const note of this.notes) {
+    let previous = -1;
+    for (let i = this.firstNote; i < this.notes.length; i = this.nextNote[i]) {
+      const note = this.notes[i];
       if (note.sect > time + windows.good) break;
+      const result = this.results.get(note);
+      if (result && advances) result.visualMissed = result.missed;
+      if (result && !result.holding && result.visualMissed === result.missed) {
+        if (previous === -1) this.firstNote = this.nextNote[i];
+        else this.nextNote[previous] = this.nextNote[i];
+        this.holdTimers.delete(note);
+        continue;
+      }
+      previous = i;
       if (note.is_hold && advances) {
         this.holdTimers.set(note, time <= note.sect ? 0 : Math.fround((this.holdTimers.get(note) ?? 0) + delta));
       }
-      const result = this.results.get(note);
       if (result) {
-        if (advances) result.visualMissed = result.missed;
         if (result.holding) {
           // NoteMove runs before Judge: at most one pulse this frame, then zero
           // the timer. Score completion does not end particle feedback.
@@ -122,8 +150,9 @@ export class Judge {
             this.holdTimers.set(note, 0);
           }
           if (!result.completed) {
-            const contact = [...this.contacts.values()].some(contact => this.near(note, contact, time));
-            if (contact) result.safeFrames = 2;
+            let held = false;
+            for (const contact of this.contacts.values()) if (this.near(note, contact, time)) { held = true; break; }
+            if (held) result.safeFrames = 2;
             else if (advances) {
               if ((result.safeFrames ?? 0) < 0) {
                 result.grade = 'miss'; result.holding = false; result.missed = true; result.completed = true;
@@ -144,13 +173,13 @@ export class Judge {
       const missWindow = note.type === 2 ? 0.1 : note.type === 4 ? windows.perfect * 1.75 : windows.good;
       if (time - note.sect > missWindow) { this.hit(note, time, 'miss'); continue; }
       if (note.type === 2 || note.type === 4) {
-        const contact = [...this.contacts.values()].find(value => this.near(note, value, time) &&
-          (note.type === 2 || value.moved && time - value.movedAt <= 0.16));
         const armWindow = note.type === 2 ? 0.1 : windows.perfect * 1.75;
-        if (contact && Math.abs(time - note.sect) <= armWindow) {
+        if (Math.abs(time - note.sect) <= armWindow) for (const contact of this.contacts.values()) {
+          if ((note.type === 4 && (!contact.moved || time - contact.movedAt > 0.16)) || !this.near(note, contact, time)) continue;
           this.armed.add(note);
           if (note.type === 4) contact.moved = false;
           if (time > note.sect - 0.005) this.hit(note, time, 'perfect');
+          break;
         }
       }
     }

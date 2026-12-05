@@ -9,7 +9,7 @@ export interface RuntimeNote extends ChartNote {
   is_above: boolean;
   clicked: boolean;
   effectId?: number;
-  master: { bpm?: number; animation?: LineAnimation; get_viewport?(): { width: number; gameplayScale: number }; get_state(time: number): number[] };
+  master: { bpm?: number; scriptIndex?: number; animation?: LineAnimation; get_viewport?(): { width: number; gameplayScale: number }; get_state(time: number): number[] };
 }
 export interface Statistics {
   perfect: number;

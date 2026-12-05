@@ -7,16 +7,16 @@ import { get_event_val } from '../animation/timeline';
 // Projection conventions were checked against the user's RPEN video; source
 // revision and adopted/rejected behaviour are in research/notes/chart-adapters.md.
 export function chartNoteGeometry(note: Pick<ChartNote, 'positionX' | 'speed' | 'type'>,
-                                  animation: LineAnimation | undefined, time: number, distance: number, above = true) {
+                                  animation: LineAnimation | undefined, time: number, distance: number, above = true, preparedIncline?: number) {
   const hold = note.type === 3, controls = animation?.controls;
   const position = note.positionX * 75.9375;
   const size = hold ? 1 : controlValue(controls?.size, distance);
   const y = hold ? 1 : controlValue(controls?.y, distance);
   const x = hold ? 1 : controlValue(controls?.x, distance);
-  const incline = hold || !animation?.incline?.length ? 0 :
-    get_event_val(time, animation.incline, 'start', 'end');
+  const incline = hold ? 0 : preparedIncline ?? (animation?.incline?.length ?
+    get_event_val(time, animation.incline, 'start', 'end') : 0);
   const skew = hold ? 0 : position * controlValue(controls?.skew, distance, 0);
-  const perspective = Math.tan(position / 675 * incline * Math.PI / 180) * distance * note.speed * (above ? 1 : -1);
+  const perspective = incline === 0 ? 0 : Math.tan(position / 675 * incline * Math.PI / 180) * distance * note.speed * (above ? 1 : -1);
   return { x: position * x - perspective, y: distance * note.speed * y, size,
     alpha: controlValue(controls?.alpha, distance), skew };
 }
